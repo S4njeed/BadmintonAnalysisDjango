@@ -2,13 +2,13 @@
 
 A Django web application for 3D badminton biomechanics, shuttlecock trajectory tracking, optional BWF court calibration, and local multimodal AI coaching.
 
-> Looking for the full history of architectural, accuracy, performance, storage, and security upgrades relative to the original May 2025 baseline? See **[CHANGELOG_FROM_ORIGINAL.md](CHANGELOG_FROM_ORIGINAL.md)**.
+> Release notes by version live in **[CHANGELOG.md](CHANGELOG.md)** (Semantic Versioning + Git tags). For deep-dive technical notes, file inventories, and full per-domain accuracy tables vs. the May 2025 baseline, see **[CHANGELOG_FROM_ORIGINAL.md](CHANGELOG_FROM_ORIGINAL.md)**.
 
 ---
 
 ## Current Architecture & Key Capabilities
 
-- **3D Pose & Footwork (`InstantHMR v1.1`):** GPU ONNX Runtime (`instanthmr-small-fit1.onnx` + `mhr-body.onnx`) producing camera-angle-invariant 3D elbow/shoulder/knee angles, stance width, hip-shoulder separation, contact height above head, and heel lift with a 1-Euro causal filter and `pose_stride=2` + exact keyframe refinement.
+- **3D Pose & Footwork (`InstantHMR v1.1`):** GPU ONNX Runtime (`instanthmr-small-fit1.onnx` + `mhr-body.onnx`) producing camera-angle-invariant 3D elbow/shoulder/knee angles, stance width, hip-shoulder separation, contact height above head, and heel lift with a 1-Euro causal filter, `pose_stride=2` + exact keyframe refinement, and **Right-Handed / Left-Handed / Auto-Detect** dominant-hand support.
 - **Apache-2.0 Person & Shuttle Fallback Detection (`RF-DETR Nano`):** Completely replaces AGPL-3.0 YOLO (`ultralytics`) with `rfdetr 1.13.2`:
   - `rf-detr-nano.pth` (COCO `person`, `detector_stride=30`) feeding `InstantHMR v1.1`.
   - Fine-tuned `rfdetr-nano-shuttlecock.pth` (`resolution=512`, `conf >= 0.55`) invoked on TrackNet misses (including every miss while a shuttle track is active).
@@ -35,7 +35,7 @@ A Django web application for 3D badminton biomechanics, shuttlecock trajectory t
 | **Analysis #8 End-to-End Runtime** | `~125s` | **`19.15s` cold / `7.23s` warm** | **`~17.3×` faster** |
 | **Media Storage (`badminton/media/`)** | `308.68 MiB` (`234` files) | **`47.76 MiB` (`43` files)** *(post-cleanup)* | **`-84.5%`** |
 | **Security Deploy Check (`DEBUG=False`)** | `12` vulnerabilities | **`0` warnings** | Hardened |
-| **Automated Verification Suite** | — | **`42 / 42` passed (`7.714s`)** | Passing |
+| **Automated Verification Suite** | — | **`47 / 47` passed** | Passing |
 
 Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG_FROM_ORIGINAL.md](CHANGELOG_FROM_ORIGINAL.md#5-verification-accuracy-benchmarks--performance-baseline)**.
 
