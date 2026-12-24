@@ -1,53 +1,72 @@
-import unittest
-import os
-import numpy as np
-import torch
 import math
+import os
+import tempfile
+import unittest
 from unittest import mock
 
+import cv2
+import numpy as np
+import torch
+
 # Django testing imports
-from django.test import TestCase, Client
-from django.urls import reverse
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.core.files.base import ContentFile
-from django.conf import settings
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
 
-# Imports from your application - Use absolute paths from project root
+# Imports from application
 try:
     from analyzer.models import VideoAnalysis
-    from analyzer.forms import VideoUploadForm, SignUpForm
-    from analyzer.services.badminton_pose_estimator import (
-        BadmintonVideoTracker,
-        FrameAnalysis,
-    )
-    from analyzer.services.video_analysis_app import (
-        DjangoVideoAnalysisApp,
-        # Removed import for make_json_serializable as it's internal
-    )
-    # from analyzer.services.ollama_feedback_service import generate_feedback
+    from analyzer.services.badminton_pose_estimator import BadmintonVideoTracker
+    from analyzer.services.instanthmr_service import InstantHMRResult
+    from analyzer.services.video_analysis_app import DjangoVideoAnalysisApp
+
     SERVICES_IMPORTED = True
 except ImportError as e:
-    print(f"**************************************************************")
-    print(f"WARNING: Failed to import service classes/functions for tests.")
-    print(f"Error: {e}")
-    print(f"Ensure services directory is correctly structured and importable.")
-    print(f"**************************************************************")
+    print(f"WARNING: Failed to import service classes/functions for tests: {e}")
     SERVICES_IMPORTED = False
-    # Define dummies only if absolutely necessary for tests to load
-    class BadmintonVideoTracker: pass
-    class DjangoVideoAnalysisApp: pass
+
+    class BadmintonVideoTracker:
+        pass
+
+    class DjangoVideoAnalysisApp:
+        pass
+
+
+MP4_MAGIC = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
 
 
 # --- Helper Functions ---
 
 def create_mock_keypoints(num_keypoints=17, confidence=0.9):
-    kp = np.random.rand(num_keypoints, 3) * 500
+    kp = np.random.rand(num_keypoints, 3).astype(np.float32) * 500.0
     kp[:, 2] = confidence
     return kp
 
+
 def create_mock_frame(height=480, width=640):
     return np.zeros((height, width, 3), dtype=np.uint8)
+
+
+def create_mock_hmr_result(coco17=None):
+    if coco17 is None:
+        coco17 = create_mock_keypoints(17, confidence=0.9)
+    j2d = np.zeros((70, 2), dtype=np.float32)
+    j2d[:, 0] = 200.0
+    j2d[:, 1] = 200.0
+    j3 = np.zeros((70, 3), dtype=np.float32)
+    return InstantHMRResult(
+        bbox=np.array([100.0, 100.0, 300.0, 400.0], dtype=np.float32),
+        confidence=0.95,
+        joints_2d=j2d,
+        joints_3d_local=j3,
+        joints_3d_cam=j3,
+        cam_trans=np.zeros(3, dtype=np.float32),
+        coco17_2d=coco17,
+        focal_length=600.0,
+        biomechanics_3d={"dominant_hand": "right", "elbow_angle_3d": 160.0, "shoulder_angle_3d": 95.0},
+    )
+
 
 def assertDictContainsNumpyArrays(tester, d1, d2, msg=None):
     tester.assertIsInstance(d1, dict, 'First argument is not a dictionary')
@@ -63,451 +82,403 @@ def assertDictContainsNumpyArrays(tester, d1, d2, msg=None):
         elif isinstance(v1, dict) and isinstance(v2, dict):
             assertDictContainsNumpyArrays(tester, v1, v2, msg=f"Mismatch in nested dict for key '{k}'")
         elif isinstance(v1, (float, np.floating)) and isinstance(v2, (float, np.floating)):
-             if math.isnan(v1) and math.isnan(v2): continue
-             tester.assertAlmostEqual(v1, v2, places=5, msg=f"Float mismatch for key '{k}'")
+            if math.isnan(v1) and math.isnan(v2):
+                continue
+            tester.assertAlmostEqual(v1, v2, places=5, msg=f"Float mismatch for key '{k}'")
         elif isinstance(v1, list) and isinstance(v2, list):
-             tester.assertEqual(v1, v2, msg=f"List mismatch for key '{k}'")
+            tester.assertEqual(v1, v2, msg=f"List mismatch for key '{k}'")
         else:
             tester.assertEqual(v1, v2, msg=f"Value mismatch for key '{k}'")
+
 
 # --- Test Classes ---
 
 @unittest.skipUnless(SERVICES_IMPORTED, "Skipping BadmintonVideoTracker tests due to import errors.")
-@mock.patch('analyzer.services.badminton_pose_estimator.YOLO')
 class BadmintonVideoTrackerLogicTests(TestCase):
-    """Tests focusing on the logic within BadmintonVideoTracker (mocking ML models)."""
+    """Tests focusing on BadmintonVideoTracker logic with modern RF-DETR + TrackNetV6 + InstantHMR mocks."""
 
-    def setUp(self):
-        self.MockYoloClass = mock.MagicMock()
-        self.mock_pose_model_instance = mock.MagicMock()
-        self.mock_shuttle_model_instance = mock.MagicMock()
-        self.MockYoloClass.side_effect = [self.mock_pose_model_instance, self.mock_shuttle_model_instance]
+    def _make_tracker(self, target_shot_type='smash', use_instanthmr=True):
+        with mock.patch('analyzer.services.badminton_pose_estimator.RFDETRPersonDetector') as MockPerson, \
+             mock.patch('analyzer.services.badminton_pose_estimator.TrackNetV6Tracker') as MockTrackNet, \
+             mock.patch('analyzer.services.badminton_pose_estimator.RFDETRShuttleDetector') as MockShuttle, \
+             mock.patch('analyzer.services.badminton_pose_estimator.InstantHMREstimator') as MockHMR:
+            MockPerson.return_value.detect_primary_person.return_value = None
+            MockTrackNet.return_value.is_ready = False
+            MockTrackNet.return_value.gray_history = []
+            MockTrackNet.return_value.temporal_lag = 1
+            MockTrackNet.return_value.background_gray = None
+            MockTrackNet.return_value.prev_gray = None
+            MockTrackNet.return_value.is_moving_patch.return_value = True
+            MockTrackNet.return_value.is_moving_patch_small.return_value = True
+            MockShuttle.return_value.is_ready = True
+            MockShuttle.return_value.detect.return_value = (np.empty((0, 4), dtype=np.float32), np.array([], dtype=np.float32))
+            MockHMR.return_value.is_ready = bool(use_instanthmr)
+            MockHMR.return_value.predict.return_value = []
+            return BadmintonVideoTracker(target_shot_type=target_shot_type, use_instanthmr=use_instanthmr)
 
-    def test_w1_process_video_frame_calls(self, MockYolo):
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker = BadmintonVideoTracker()
-            self.assertIsInstance(tracker, BadmintonVideoTracker)
+    def test_w1_process_video_frame_calls(self):
+        tracker = self._make_tracker(use_instanthmr=True)
+        self.assertIsInstance(tracker, BadmintonVideoTracker)
 
-            tracker.validate_keypoints = mock.MagicMock(return_value=True)
-            tracker.update_tracked_player = mock.MagicMock()
-            tracker.analyze_frame = mock.MagicMock(return_value=(create_mock_frame(), {'some': 'data'}))
+        bbox = np.array([100.0, 100.0, 300.0, 400.0], dtype=np.float32)
+        tracker.person_detector.detect_primary_person.return_value = bbox
+        tracker.hmr_estimator.is_ready = True
+        tracker.hmr_estimator.predict.return_value = [create_mock_hmr_result()]
+        tracker.analyze_frame = mock.MagicMock(return_value=(create_mock_frame(), {'some': 'data'}))
 
-            mock_pose_results = mock.MagicMock()
-            mock_pose_results.keypoints.data.cpu.return_value = torch.tensor([create_mock_keypoints(17)], dtype=torch.float32)
-            self.mock_pose_model_instance.return_value = [mock_pose_results]
+        frame = create_mock_frame()
+        timestamp = 1.23
+        annotated_frame, analysis_dict = tracker.process_video_frame(frame, timestamp)
 
-            frame = create_mock_frame()
-            timestamp = 1.23
-            annotated_frame, analysis_dict = tracker.process_video_frame(frame, timestamp)
+        tracker.person_detector.detect_primary_person.assert_called_once()
+        tracker.hmr_estimator.predict.assert_called_once()
+        tracker.analyze_frame.assert_called_once()
+        self.assertIsNotNone(annotated_frame)
+        self.assertEqual(analysis_dict, {'some': 'data'})
 
-            self.mock_pose_model_instance.assert_called_once_with(frame, conf=tracker.conf_threshold)
-            tracker.validate_keypoints.assert_called_once()
-            tracker.update_tracked_player.assert_called_once()
-            tracker.analyze_frame.assert_called_once()
-            self.assertIsNotNone(annotated_frame)
-            self.assertIsNotNone(analysis_dict)
+    def test_w2_validate_keypoints(self):
+        tracker_instance = self._make_tracker(use_instanthmr=False)
+        self.assertTrue(hasattr(tracker_instance, 'KEYPOINTS'))
+        max_keypoint_index = max(tracker_instance.KEYPOINTS.values())
 
-        except AttributeError as e:
-             self.fail(f"Test W1 failed due to AttributeError: {e}. Check method names and instantiation.")
-        except Exception as e:
-             self.fail(f"Test W1 failed unexpectedly: {e}")
+        valid_kp_data = torch.tensor([create_mock_keypoints(max_keypoint_index + 1)], dtype=torch.float32)
+        self.assertTrue(tracker_instance.validate_keypoints(valid_kp_data))
 
+        invalid_kp_data_size = torch.tensor([create_mock_keypoints(max_keypoint_index)], dtype=torch.float32)
+        self.assertFalse(tracker_instance.validate_keypoints(invalid_kp_data_size))
 
-    def test_w2_validate_keypoints(self, MockYolo):
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker_instance = BadmintonVideoTracker()
-            self.assertTrue(hasattr(tracker_instance, 'KEYPOINTS'), "Tracker instance missing KEYPOINTS attribute")
-            max_keypoint_index = max(tracker_instance.KEYPOINTS.values())
+        empty_kp_data = torch.empty((0, max_keypoint_index + 1, 3), dtype=torch.float32)
+        self.assertFalse(tracker_instance.validate_keypoints(empty_kp_data))
 
-            valid_kp_data = torch.tensor([create_mock_keypoints(max_keypoint_index + 1)], dtype=torch.float32)
-            self.assertTrue(tracker_instance.validate_keypoints(valid_kp_data), "Validation failed for supposedly valid keypoints")
+    def test_w3_update_tracked_player(self):
+        tracker_instance = self._make_tracker(use_instanthmr=False)
+        mock_kp_data_p1_high_conf = torch.tensor([create_mock_keypoints(17, confidence=0.9)], dtype=torch.float32)
+        mock_kp_data_p1_low_conf = torch.tensor([create_mock_keypoints(17, confidence=0.3)], dtype=torch.float32)
+        mock_kp_data_multi_player = torch.tensor([
+            create_mock_keypoints(17, confidence=0.6),
+            create_mock_keypoints(17, confidence=0.9),
+        ], dtype=torch.float32)
+        mock_kp_data_no_player = torch.empty((0, 17, 3), dtype=torch.float32)
 
-            invalid_kp_data_size = torch.tensor([create_mock_keypoints(max_keypoint_index)], dtype=torch.float32)
-            self.assertFalse(tracker_instance.validate_keypoints(invalid_kp_data_size), "Validation passed for keypoints with insufficient size")
-            empty_kp_data = torch.empty((0, max_keypoint_index + 1, 3), dtype=torch.float32)
-            self.assertFalse(tracker_instance.validate_keypoints(empty_kp_data), "Validation passed for empty keypoint data")
+        tracker_instance.tracked_id = None
+        tracker_instance.update_tracked_player(mock_kp_data_p1_high_conf)
+        self.assertEqual(tracker_instance.tracked_id, 0)
 
-        except AttributeError:
-             self.skipTest("Skipping W2: BadmintonVideoTracker missing 'validate_keypoints' method.")
-        except KeyError:
-             self.fail("Test W2 failed: Check KEYPOINTS definition in BadmintonVideoTracker.")
+        tracker_instance.tracked_id = None
+        tracker_instance.update_tracked_player(mock_kp_data_multi_player)
+        self.assertEqual(tracker_instance.tracked_id, 1)
 
+        # Out-of-bounds tracked_id resets to None, then next call reacquires player 0
+        tracker_instance.tracked_id = 1
+        tracker_instance.update_tracked_player(mock_kp_data_p1_low_conf)
+        self.assertIsNone(tracker_instance.tracked_id)
+        tracker_instance.update_tracked_player(mock_kp_data_p1_low_conf)
+        self.assertEqual(tracker_instance.tracked_id, 0)
 
-    def test_w3_update_tracked_player(self, MockYolo):
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker_instance = BadmintonVideoTracker()
-            mock_kp_data_p1_high_conf = torch.tensor([create_mock_keypoints(17, confidence=0.9)], dtype=torch.float32)
-            mock_kp_data_p1_low_conf = torch.tensor([create_mock_keypoints(17, confidence=0.3)], dtype=torch.float32)
-            mock_kp_data_multi_player = torch.tensor([
-                create_mock_keypoints(17, confidence=0.6),
-                create_mock_keypoints(17, confidence=0.9),
-            ], dtype=torch.float32)
-            mock_kp_data_no_player = torch.empty((0, 17, 3), dtype=torch.float32)
+        tracker_instance.tracked_id = 0
+        tracker_instance.update_tracked_player(mock_kp_data_no_player)
+        self.assertIsNone(tracker_instance.tracked_id)
 
-            tracker_instance.tracked_id = None
-            tracker_instance.update_tracked_player(mock_kp_data_p1_high_conf)
-            self.assertEqual(tracker_instance.tracked_id, 0, "Did not track single high-confidence player")
+    def test_w4_detect_shuttlecock(self):
+        tracker_instance = self._make_tracker(use_instanthmr=False)
+        tracker_instance.tracknet_tracker.is_ready = False
+        tracker_instance.tracknet_tracker.is_moving_patch.return_value = True
+        tracker_instance.shuttle_detector.detect.return_value = (
+            np.empty((0, 4), dtype=np.float32),
+            np.array([], dtype=np.float32),
+        )
 
-            tracker_instance.tracked_id = None
-            tracker_instance.update_tracked_player(mock_kp_data_multi_player)
-            self.assertEqual(tracker_instance.tracked_id, 1, "Did not track highest confidence player among multiple")
+        result = tracker_instance.detect_shuttlecock(create_mock_frame())
+        self.assertIsNone(result)
 
-            tracker_instance.tracked_id = 1
-            tracker_instance.update_tracked_player(mock_kp_data_p1_low_conf)
-            self.assertEqual(tracker_instance.tracked_id, 0, "Did not switch tracked player")
+        expected_box = np.array([10., 10., 20., 20.], dtype=np.float32)
+        tracker_instance.shuttle_detector.detect.return_value = (
+            np.array([expected_box, [50., 50., 60., 60.]], dtype=np.float32),
+            np.array([0.85, 0.70], dtype=np.float32),
+        )
+        tracker_instance.prev_shuttle_box = None
+        result = tracker_instance.detect_shuttlecock(create_mock_frame())
+        self.assertIsNotNone(result)
+        np.testing.assert_array_almost_equal(result, expected_box)
 
-            tracker_instance.tracked_id = 0
-            tracker_instance.update_tracked_player(mock_kp_data_no_player)
-            self.assertIsNone(tracker_instance.tracked_id, "Did not lose track when no player detected")
-        except AttributeError:
-             self.skipTest("Skipping W3: BadmintonVideoTracker missing 'update_tracked_player' method.")
+    def test_w5_calculate_grip_angle(self):
+        tracker = self._make_tracker(use_instanthmr=False)
+        kp_90 = np.zeros((17, 3)); kp_90[6] = [10, 50, 1]; kp_90[8] = [50, 50, 1]; kp_90[10] = [50, 10, 1]
+        kp_180 = np.zeros((17, 3)); kp_180[6] = [10, 50, 1]; kp_180[8] = [50, 50, 1]; kp_180[10] = [90, 50, 1]
+        kp_zero = np.zeros((17, 3)); kp_zero[6] = [10, 50, 1]; kp_zero[8] = [50, 50, 1]; kp_zero[10] = [50, 50, 1]
 
+        self.assertAlmostEqual(tracker.calculate_grip_angle(kp_90), 90.0, places=5)
+        self.assertAlmostEqual(tracker.calculate_grip_angle(kp_180), 180.0, places=5)
+        self.assertEqual(tracker.calculate_grip_angle(kp_zero), 0.0)
 
-    def test_w4_detect_shuttlecock(self, MockYolo):
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker_instance = BadmintonVideoTracker()
-            mock_shuttle_model_instance = tracker_instance.shuttle_model
+    def test_w6_calculate_shoulder_angle(self):
+        tracker = self._make_tracker(use_instanthmr=False)
+        kp_0 = np.zeros((17, 3)); kp_0[6] = [50, 10, 1]; kp_0[8] = [50, 50, 1]
+        kp_90 = np.zeros((17, 3)); kp_90[6] = [50, 10, 1]; kp_90[8] = [90, 10, 1]
 
-            mock_result_no_boxes = mock.MagicMock()
-            mock_empty_boxes = mock.MagicMock()
-            mock_empty_boxes.conf.cpu().numpy.return_value = np.array([])
-            mock_empty_boxes.xyxy.cpu().numpy.return_value = np.empty((0,4))
-            mock_result_no_boxes.boxes = mock_empty_boxes
-            mock_shuttle_model_instance.return_value = [mock_result_no_boxes]
-            result = tracker_instance.detect_shuttlecock(create_mock_frame())
-            self.assertIsNone(result, "Expected None when model returns no boxes")
+        self.assertAlmostEqual(tracker.calculate_shoulder_angle(kp_0), 0.0, places=5)
+        self.assertAlmostEqual(tracker.calculate_shoulder_angle(kp_90), 90.0, places=5)
 
-            mock_boxes_data = mock.MagicMock()
-            mock_boxes_data.conf.cpu().numpy.return_value = np.array([0.8, 0.7])
-            mock_boxes_data.xyxy.cpu().numpy.return_value = np.array([[10., 10., 20., 20.], [50., 50., 60., 60.]])
-            mock_result_with_boxes = mock.MagicMock()
-            mock_result_with_boxes.boxes = mock_boxes_data
-            mock_shuttle_model_instance.return_value = [mock_result_with_boxes]
+    def test_w7_determine_shot_phase_sequence(self):
+        tracker = self._make_tracker(target_shot_type='smash', use_instanthmr=False)
+        thresholds = tracker.SHOT_THRESHOLDS['smash']
 
-            tracker_instance.prev_shuttle_box = None
-            result = tracker_instance.detect_shuttlecock(create_mock_frame())
-            self.assertIsNotNone(result, "Expected detection result, got None")
-            if result is not None:
-                np.testing.assert_array_almost_equal(result, np.array([10., 10., 20., 20.]))
+        tracker.reset_detection_state()
+        phase = tracker.determine_shot_phase_improved(100, thresholds['pre_hit']['grip'], thresholds['pre_hit']['shoulder'])
+        self.assertEqual(phase, 'pre_hit')
+        self.assertEqual(tracker.sequence_state, 'pre_hit')
 
-        except AttributeError:
-             self.skipTest("Skipping W4: BadmintonVideoTracker missing 'detect_shuttlecock'.")
+        tracker.min_shuttle_distance = 100
+        phase = tracker.determine_shot_phase_improved(10, thresholds['hit']['grip'], thresholds['hit']['shoulder'])
+        self.assertEqual(phase, 'hit')
+        self.assertEqual(tracker.sequence_state, 'looking_for_hit')
 
+        phase = tracker.determine_shot_phase_improved(50, thresholds['follow_through']['grip'], thresholds['follow_through']['shoulder'])
+        self.assertEqual(phase, 'follow_through')
+        self.assertEqual(tracker.sequence_state, 'looking_for_follow')
 
-    def test_w5_calculate_grip_angle(self, MockYolo):
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker = BadmintonVideoTracker()
-            kp_90 = np.zeros((17, 3)); kp_90[6]=[10,50,1]; kp_90[8]=[50,50,1]; kp_90[10]=[50,10,1]
-            kp_180 = np.zeros((17, 3)); kp_180[6]=[10,50,1]; kp_180[8]=[50,50,1]; kp_180[10]=[90,50,1]
-            kp_zero = np.zeros((17, 3)); kp_zero[6]=[10,50,1]; kp_zero[8]=[50,50,1]; kp_zero[10]=[50,50,1]
+    def test_w8_determine_shot_phase_edge_cases(self):
+        tracker = self._make_tracker(target_shot_type='smash', use_instanthmr=False)
+        thresholds = tracker.SHOT_THRESHOLDS['smash']
 
-            self.assertAlmostEqual(tracker.calculate_grip_angle(kp_90), 90.0, places=5)
-            self.assertAlmostEqual(tracker.calculate_grip_angle(kp_180), 180.0, places=5)
-            self.assertEqual(tracker.calculate_grip_angle(kp_zero), 0.0)
-        except AttributeError:
-             self.skipTest("Skipping W5: BadmintonVideoTracker missing 'calculate_grip_angle' method.")
-        except KeyError:
-             self.fail("Test W5 failed: Check KEYPOINTS definition.")
+        tracker.reset_detection_state()
+        tracker.sequence_state = 'pre_hit'
+        phase = tracker.determine_shot_phase_improved(50, thresholds['follow_through']['grip'], thresholds['follow_through']['shoulder'])
+        self.assertEqual(phase, 'pre_hit')
+        self.assertTrue(tracker.awaiting_follow_through)
+        self.assertEqual(tracker.sequence_state, 'looking_for_hit')
 
+        tracker.min_shuttle_distance = 100
+        phase = tracker.determine_shot_phase_improved(10, thresholds['hit']['grip'], thresholds['hit']['shoulder'])
+        self.assertEqual(phase, 'hit')
+        self.assertTrue(tracker.found_hit)
 
-    def test_w6_calculate_shoulder_angle(self, MockYolo):
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker = BadmintonVideoTracker()
-            kp_0 = np.zeros((17, 3)); kp_0[6]=[50,10,1]; kp_0[8]=[50,50,1] # Down
-            kp_90 = np.zeros((17, 3)); kp_90[6]=[50,10,1]; kp_90[8]=[90,10,1] # Horizontal
+        phase = tracker.determine_shot_phase_improved(60, thresholds['follow_through']['grip'], thresholds['follow_through']['shoulder'])
+        self.assertEqual(phase, 'follow_through')
+        self.assertFalse(tracker.awaiting_follow_through)
+        self.assertEqual(tracker.sequence_state, 'looking_for_follow')
 
-            self.assertAlmostEqual(tracker.calculate_shoulder_angle(kp_0), 0.0, places=5)
-            self.assertAlmostEqual(tracker.calculate_shoulder_angle(kp_90), 90.0, places=5)
-        except AttributeError:
-             self.skipTest("Skipping W6: BadmintonVideoTracker missing 'calculate_shoulder_angle' method.")
-        except KeyError:
-             self.fail("Test W6 failed: Check KEYPOINTS definition.")
+        phase = tracker.determine_shot_phase_improved(100, thresholds['pre_hit']['grip'], thresholds['pre_hit']['shoulder'])
+        self.assertEqual(phase, 'pre_hit')
+        self.assertEqual(tracker.sequence_state, 'pre_hit')
+        self.assertFalse(tracker.found_hit)
 
-
-    def test_w7_determine_shot_phase_sequence(self, MockYolo):
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker = BadmintonVideoTracker(target_shot_type='smash')
-            thresholds = tracker.SHOT_THRESHOLDS['smash']
-
-            tracker.reset_detection_state()
-            phase = tracker.determine_shot_phase_improved(100, thresholds['pre_hit']['grip'], thresholds['pre_hit']['shoulder'])
-            self.assertEqual(phase, 'pre_hit')
-            self.assertEqual(tracker.sequence_state, 'pre_hit')
-
-            tracker.min_shuttle_distance = 100
-            phase = tracker.determine_shot_phase_improved(10, thresholds['hit']['grip'], thresholds['hit']['shoulder'])
-            self.assertEqual(phase, 'hit')
-            self.assertEqual(tracker.sequence_state, 'looking_for_hit')
-
-            phase = tracker.determine_shot_phase_improved(50, thresholds['follow_through']['grip'], thresholds['follow_through']['shoulder'])
-            self.assertEqual(phase, 'follow_through')
-            self.assertEqual(tracker.sequence_state, 'looking_for_follow')
-        except AttributeError:
-             self.skipTest("Skipping W7: BadmintonVideoTracker missing 'determine_shot_phase_improved'.")
-        except KeyError:
-             self.fail("Test W7 failed: Check SHOT_THRESHOLDS definition.")
-
-
-    def test_w8_determine_shot_phase_edge_cases(self, MockYolo):
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker = BadmintonVideoTracker(target_shot_type='smash')
-            thresholds = tracker.SHOT_THRESHOLDS['smash']
-
-            tracker.reset_detection_state()
-            tracker.sequence_state = 'pre_hit'
-            phase = tracker.determine_shot_phase_improved(50, thresholds['follow_through']['grip'], thresholds['follow_through']['shoulder'])
-            self.assertEqual(phase, 'pre_hit')
-            self.assertTrue(tracker.awaiting_follow_through)
-            self.assertEqual(tracker.sequence_state, 'looking_for_hit')
-
-            tracker.min_shuttle_distance = 100
-            phase = tracker.determine_shot_phase_improved(10, thresholds['hit']['grip'], thresholds['hit']['shoulder'])
-            self.assertEqual(phase, 'hit')
-            self.assertTrue(tracker.found_hit)
-
-            phase = tracker.determine_shot_phase_improved(60, thresholds['follow_through']['grip'], thresholds['follow_through']['shoulder'])
-            self.assertEqual(phase, 'follow_through')
-            self.assertFalse(tracker.awaiting_follow_through)
-            self.assertEqual(tracker.sequence_state, 'looking_for_follow')
-
-            phase = tracker.determine_shot_phase_improved(100, thresholds['pre_hit']['grip'], thresholds['pre_hit']['shoulder'])
-            self.assertEqual(phase, 'pre_hit')
-            self.assertEqual(tracker.sequence_state, 'pre_hit')
-            self.assertFalse(tracker.found_hit)
-
-        except AttributeError:
-             self.skipTest("Skipping W8: BadmintonVideoTracker missing 'determine_shot_phase_improved' or 'reset_detection_state'.")
-        except KeyError:
-             self.fail("Test W8 failed: Check SHOT_THRESHOLDS definition.")
-
-
-    def test_w9_update_key_frames_logic(self, MockYolo):
+    def test_w9_update_key_frames_logic(self):
         """W9: Test key frame selection logic."""
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker = BadmintonVideoTracker(target_shot_type='smash')
-            mock_frame1, mock_frame2, mock_frame3 = create_mock_frame(1), create_mock_frame(2), create_mock_frame(3)
-            mock_kp1, mock_kp2, mock_kp3 = create_mock_keypoints(1), create_mock_keypoints(2), create_mock_keypoints(3)
+        tracker = self._make_tracker(target_shot_type='smash', use_instanthmr=False)
+        mock_frame1, mock_frame2, mock_frame3 = create_mock_frame(1), create_mock_frame(2), create_mock_frame(3)
+        mock_kp1, mock_kp2, mock_kp3 = create_mock_keypoints(1), create_mock_keypoints(2), create_mock_keypoints(3)
 
-            tracker.phase_detections['pre_hit'] = [
-                {'frame': mock_frame1, 'distance': 100, 'timestamp': 1.0, 'keypoints': mock_kp1},
-                {'frame': mock_frame2, 'distance': 90, 'timestamp': 1.1, 'keypoints': mock_kp2},
-                {'frame': mock_frame3, 'distance': 80, 'timestamp': 1.2, 'keypoints': mock_kp3}
-            ]
-            tracker.phase_detections['hit'] = [
-                {'frame': mock_frame1, 'distance': 10, 'timestamp': 1.5, 'keypoints': mock_kp1},
-                {'frame': mock_frame2, 'distance': 15, 'timestamp': 1.6, 'keypoints': mock_kp2}
-            ]
-            tracker.phase_detections['follow_through'] = [
-                {'frame': mock_frame1, 'distance': 50, 'timestamp': 2.0, 'keypoints': mock_kp1},
-                {'frame': mock_frame2, 'distance': 60, 'timestamp': 2.1, 'keypoints': mock_kp2}
-            ]
-            tracker.min_distance_frame = tracker.phase_detections['hit'][0]
+        tracker.phase_detections['pre_hit'] = [
+            {'frame': mock_frame1, 'distance': 100, 'timestamp': 1.0, 'keypoints': mock_kp1},
+            {'frame': mock_frame2, 'distance': 90, 'timestamp': 1.1, 'keypoints': mock_kp2},
+            {'frame': mock_frame3, 'distance': 80, 'timestamp': 1.2, 'keypoints': mock_kp3},
+        ]
+        tracker.phase_detections['hit'] = [
+            {'frame': mock_frame1, 'distance': 10, 'timestamp': 1.5, 'keypoints': mock_kp1},
+            {'frame': mock_frame2, 'distance': 15, 'timestamp': 1.6, 'keypoints': mock_kp2},
+        ]
+        tracker.phase_detections['follow_through'] = [
+            {'frame': mock_frame1, 'distance': 50, 'timestamp': 2.0, 'keypoints': mock_kp1},
+            {'frame': mock_frame2, 'distance': 60, 'timestamp': 2.1, 'keypoints': mock_kp2},
+        ]
+        tracker.min_distance_frame = tracker.phase_detections['hit'][0]
 
-            tracker.update_key_frames_from_detections()
+        tracker.update_key_frames_from_detections()
 
-            self.assertIs(tracker.key_frames['pre_hit']['frame'], mock_frame2)
-            self.assertIs(tracker.key_frames['hit']['frame'], mock_frame1)
-            self.assertIs(tracker.key_frames['follow_through']['frame'], mock_frame2)
+        self.assertIs(tracker.key_frames['pre_hit']['frame'], mock_frame2)
+        self.assertIs(tracker.key_frames['hit']['frame'], mock_frame1)
+        self.assertIs(tracker.key_frames['follow_through']['frame'], mock_frame2)
 
-            tracker.phase_detections = {'pre_hit': [], 'hit': [], 'follow_through': []}
-            tracker.min_distance_frame = None
-            tracker.key_frames = {'pre_hit': None, 'hit': None, 'follow_through': None}
-            tracker.update_key_frames_from_detections()
-            self.assertIsNone(tracker.key_frames['pre_hit'])
-            self.assertIsNone(tracker.key_frames['hit'])
-            self.assertIsNone(tracker.key_frames['follow_through'])
+        tracker.phase_detections = {'pre_hit': [], 'hit': [], 'follow_through': []}
+        tracker.min_distance_frame = None
+        tracker.key_frames = {'pre_hit': None, 'hit': None, 'follow_through': None}
+        tracker.update_key_frames_from_detections()
+        self.assertIsNone(tracker.key_frames['pre_hit'])
+        self.assertIsNone(tracker.key_frames['hit'])
+        self.assertIsNone(tracker.key_frames['follow_through'])
 
-        except AttributeError:
-             self.skipTest("Skipping W9: BadmintonVideoTracker missing 'update_key_frames_from_detections'.")
-
-
-    def test_w10_get_technique_summary(self, MockYolo):
+    def test_w10_get_technique_summary(self):
         """W10: Test summary generation logic."""
-        MockYolo.side_effect = self.MockYoloClass.side_effect
-        try:
-            tracker = BadmintonVideoTracker(target_shot_type='smash')
+        tracker = self._make_tracker(target_shot_type='smash', use_instanthmr=False)
 
-            tracker.key_frames = {'pre_hit': None, 'hit': None, 'follow_through': None}
-            summary = tracker.get_technique_summary()
-            self.assertEqual(summary['status'], 'incomplete')
+        tracker.key_frames = {'pre_hit': None, 'hit': None, 'follow_through': None}
+        summary = tracker.get_technique_summary()
+        self.assertEqual(summary['status'], 'incomplete')
 
-            mock_frame = create_mock_frame()
-            mock_kp = create_mock_keypoints()
-            tracker.key_frames = {
-                'pre_hit': {'timestamp': 1.0, 'frame': mock_frame, 'keypoints': mock_kp, 'distance': 50.},
-                'hit': {'timestamp': 1.5, 'frame': mock_frame, 'keypoints': mock_kp, 'distance': 10., 'shuttle_box': np.array([1.,1.,1.,1.])},
-                'follow_through': {'timestamp': 2.1, 'frame': mock_frame, 'keypoints': mock_kp, 'distance': 60.}
-            }
-            summary = tracker.get_technique_summary()
-            self.assertEqual(summary['status'], 'complete')
-            self.assertAlmostEqual(summary['timing']['preparation_time'], 0.5)
-            self.assertAlmostEqual(summary['timing']['follow_through_time'], 0.6)
+        mock_frame = create_mock_frame()
+        mock_kp = create_mock_keypoints()
+        tracker.key_frames = {
+            'pre_hit': {'timestamp': 1.0, 'frame': mock_frame, 'keypoints': mock_kp, 'distance': 50.},
+            'hit': {'timestamp': 1.5, 'frame': mock_frame, 'keypoints': mock_kp, 'distance': 10., 'shuttle_box': np.array([1., 1., 1., 1.])},
+            'follow_through': {'timestamp': 2.1, 'frame': mock_frame, 'keypoints': mock_kp, 'distance': 60.},
+        }
+        summary = tracker.get_technique_summary()
+        self.assertEqual(summary['status'], 'complete')
+        self.assertAlmostEqual(summary['timing']['preparation_time'], 0.5)
+        self.assertAlmostEqual(summary['timing']['follow_through_time'], 0.6)
 
-            tracker.key_frames['hit'] = {'frame': mock_frame, 'keypoints': mock_kp} # Missing timestamp
-            summary = tracker.get_technique_summary()
-            # Test current behavior: timing calculation fails internally but status is complete
-            self.assertEqual(summary['status'], 'complete')
-            self.assertNotIn('preparation_time', summary.get('timing', {}))
-
-        except AttributeError:
-             self.skipTest("Skipping W10: BadmintonVideoTracker missing 'get_technique_summary'.")
-        except KeyError:
-             self.fail("Test W10 failed: Check SHOT_THRESHOLDS or KEYPOINTS definition.")
+        tracker.key_frames['hit'] = {'frame': mock_frame, 'keypoints': mock_kp}
+        summary = tracker.get_technique_summary()
+        self.assertEqual(summary['status'], 'complete')
+        self.assertNotIn('preparation_time', summary.get('timing', {}))
 
 
 @unittest.skipUnless(SERVICES_IMPORTED, "Skipping DjangoVideoAnalysisApp tests due to import errors.")
-@mock.patch('analyzer.services.video_analysis_app.cv2.VideoCapture')
-@mock.patch('analyzer.services.video_analysis_app.subprocess.Popen')
-@mock.patch('analyzer.services.video_analysis_app.BadmintonVideoTracker')
-@mock.patch('analyzer.services.video_analysis_app.os.path.exists')
-@mock.patch('analyzer.services.video_analysis_app.open', new_callable=mock.mock_open)
-@mock.patch('analyzer.services.video_analysis_app.cv2.imencode')
-@mock.patch('analyzer.services.video_analysis_app.ContentFile')
-@mock.patch('analyzer.services.video_analysis_app.generate_feedback')
 class DjangoVideoAnalysisAppTests(TestCase):
-    """Tests focusing on the DjangoVideoAnalysisApp service class."""
+    """Tests focusing on the modern single-pass DjangoVideoAnalysisApp service class."""
 
     def setUp(self):
-        self.user = User.objects.create_user('testuser', 'test@example.com', 'password')
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+        self.user = User.objects.create_user('testuser', 'test@example.com', 'StrongTestPassword!99')
+        self.fake_video_path = os.path.join(self._media_tmp.name, 'videos', '0123456789abcdef.mp4')
+        os.makedirs(os.path.dirname(self.fake_video_path), exist_ok=True)
+        with open(self.fake_video_path, 'wb') as f:
+            f.write(MP4_MAGIC)
+
         self.mock_analysis_model = mock.MagicMock(spec=VideoAnalysis)
         self.mock_analysis_model.id = 1
-        self.mock_analysis_model.input_video.path = '/fake/video.mp4'
+        self.mock_analysis_model.input_video.path = self.fake_video_path
+        self.mock_analysis_model.input_video.name = 'videos/0123456789abcdef.mp4'
+        self.mock_analysis_model.video_sha256 = '0123456789abcdef' * 4
         self.mock_analysis_model.shot_type = 'smash'
-        self.mock_analysis_model.process_interval = 2
+        self.mock_analysis_model.dominant_hand = 'right'
+        self.mock_analysis_model.process_interval = 1
         self.mock_analysis_model.source_fps = None
-        self.mock_analysis_model.output_video.save = mock.MagicMock()
+        self.mock_analysis_model.enable_3d_court_world = False
+        self.mock_analysis_model.court_region = 'full'
+        self.mock_analysis_model.output_video = mock.MagicMock()
         self.mock_analysis_model.pre_hit_frame.save = mock.MagicMock()
         self.mock_analysis_model.hit_frame.save = mock.MagicMock()
         self.mock_analysis_model.follow_through_frame.save = mock.MagicMock()
         self.mock_analysis_model.analysis_summary = None
         self.mock_analysis_model.is_analyzed = False
 
-    def test_w11_analyze_video_orchestration(self, mock_generate_feedback, mock_content_file, mock_imencode, mock_open, mock_path_exists, MockTracker, mock_popen, mock_videocapture):
-        mock_path_exists.return_value = True
-        mock_cap_instance = mock_videocapture.return_value
-        mock_cap_instance.isOpened.return_value = True
-        mock_cap_instance.get.side_effect = [30.0, 640, 480, 10]
-        mock_cap_instance.read.side_effect = [(True, create_mock_frame())] * 10 + [(False, None)]
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
 
-        mock_tracker_instance = MockTracker.return_value
-        # Ensure process_frame mock handles None frame correctly
-        process_frame_results = [(create_mock_frame(), {'timestamp': i*0.1, 'grip_angle': 90, 'shoulder_angle': 45, 'shot_type': 'smash', 'shot_phase': 'pre_hit', 'within_threshold': True, 'keypoints': create_mock_keypoints()}) for i in range(10)]
-        mock_tracker_instance.process_frame.side_effect = process_frame_results
+    @mock.patch('analyzer.services.video_analysis_app.generate_feedback')
+    @mock.patch('analyzer.services.video_analysis_app.prepare_playable_output_video')
+    @mock.patch('analyzer.services.video_analysis_app._probe_video_codec')
+    @mock.patch('analyzer.services.video_analysis_app.BadmintonVideoTracker')
+    @mock.patch('analyzer.services.video_analysis_app.cv2.VideoCapture')
+    def test_w11_analyze_video_orchestration(
+        self,
+        mock_videocapture,
+        MockTracker,
+        mock_probe_codec,
+        mock_prepare_playable,
+        mock_generate_feedback,
+    ):
+        mock_frame = create_mock_frame()
+        mock_cap = mock_videocapture.return_value
+        mock_cap.isOpened.return_value = True
+        mock_cap.get.side_effect = [30.0, 5.0, 640.0, 480.0]
+        mock_cap.grab.side_effect = [True, True, True, True, True, False]
+        mock_cap.retrieve.return_value = (True, mock_frame)
 
-        mock_summary = {
-            'status': 'complete', 'timing': {'preparation_time': 0.5, 'follow_through_time': 0.6}, 'shot_type': 'smash',
-            'key_frames': { 'pre_hit': {'timestamp': 1.0, 'keypoints': create_mock_keypoints().tolist()},
-                           'hit': {'timestamp': 1.5, 'keypoints': create_mock_keypoints().tolist(), 'shuttle_box': [1.,1.,1.,1.]},
-                           'follow_through': {'timestamp': 2.1, 'keypoints': create_mock_keypoints().tolist()}},
+        mock_tracker = MockTracker.return_value
+        mock_tracker.tracknet_tracker.is_ready = False
+        mock_tracker.key_frames = {'pre_hit': None, 'hit': None, 'follow_through': None}
+        mock_tracker.process_video_frame.return_value = (mock_frame, {'timestamp': 0.1})
+        mock_tracker.get_technique_summary.return_value = {
+            'status': 'complete',
+            'shot_type': 'smash',
+            'dominant_hand': 'right',
+            'timing': {'preparation_time': 0.5, 'follow_through_time': 0.6},
+            'key_frames': {
+                'pre_hit': {'timestamp': 1.0, 'keypoints': create_mock_keypoints().tolist()},
+                'hit': {'timestamp': 1.5, 'keypoints': create_mock_keypoints().tolist(), 'shuttle_box': [1., 1., 1., 1.]},
+                'follow_through': {'timestamp': 2.1, 'keypoints': create_mock_keypoints().tolist()},
+            },
             'angles': {'pre_hit': 90.0, 'hit': 160.0, 'follow_through': 150.0},
             'ideal_angles': {'pre_hit': 90.0, 'hit': 165.0, 'follow_through': 150.0},
-            'angle_differences': {'pre_hit': 0.0, 'hit': -5.0, 'follow_through': 0.0}
+            'angle_differences': {'pre_hit': 0.0, 'hit': -5.0, 'follow_through': 0.0},
         }
-        mock_tracker_instance.get_technique_summary.return_value = mock_summary
-        service_internal_key_frames_mock = {
-            'pre_hit': create_mock_frame(), 'hit': create_mock_frame(), 'follow_through': create_mock_frame()
-        }
+        mock_probe_codec.return_value = ('h264', 'yuv420p')
+        mock_prepare_playable.return_value = 'stream_copy'
         mock_generate_feedback.return_value = "Good job, keep practicing!"
-        mock_ffmpeg_process = mock_popen.return_value
-        mock_ffmpeg_process.communicate.return_value = (b'', b''); mock_ffmpeg_process.returncode = 0
-        mock_ffmpeg_process.stdin.write = mock.MagicMock(); mock_ffmpeg_process.stdin.close = mock.MagicMock()
-        mock_imencode.return_value = (True, b'mock_encoded_png_data')
 
-        try:
-            service = DjangoVideoAnalysisApp(analysis_model=self.mock_analysis_model)
-            self.assertIsInstance(service, DjangoVideoAnalysisApp)
-            service._key_frames = service_internal_key_frames_mock
-            result = service.analyze_video()
-        except AttributeError as e:
-             self.fail(f"Test W11 failed due to AttributeError: {e}")
+        service = DjangoVideoAnalysisApp(analysis_model=self.mock_analysis_model)
+        result = service.analyze_video()
 
         self.assertEqual(result['status'], 'complete')
-        MockTracker.assert_called_once_with(target_shot_type='smash')
-        self.assertGreater(mock_tracker_instance.process_frame.call_count, 0)
-        mock_popen.assert_called_once()
-        self.assertGreater(mock_ffmpeg_process.stdin.write.call_count, 0)
-        mock_tracker_instance.get_technique_summary.assert_called_once()
+        MockTracker.assert_called_once()
+        self.assertEqual(mock_tracker.process_video_frame.call_count, 5)
+        mock_tracker.finalize_shot_detection.assert_called_once()
+        mock_tracker.get_technique_summary.assert_called_once()
         mock_generate_feedback.assert_called_once()
         call_args, _ = mock_generate_feedback.call_args
         self.assertEqual(call_args[0]['status'], 'complete')
-
-        self.mock_analysis_model.save.assert_called()
         self.assertTrue(self.mock_analysis_model.is_analyzed)
-        self.assertIsNotNone(self.mock_analysis_model.analysis_summary)
         self.assertEqual(self.mock_analysis_model.analysis_summary.get('ai_feedback'), "Good job, keep practicing!")
-        self.mock_analysis_model.output_video.save.assert_called_once()
-        self.mock_analysis_model.pre_hit_frame.save.assert_called_once()
+        self.assertEqual(self.mock_analysis_model.analysis_summary.get('output_mode'), 'stream_copy_reused')
+        mock_prepare_playable.assert_not_called()
 
+    @mock.patch('analyzer.services.video_analysis_app.ContentFile')
+    @mock.patch('analyzer.services.video_analysis_app.cv2.imencode')
+    def test_w12_save_frame_as_image(self, mock_imencode, mock_content_file):
+        encoded_arr = np.frombuffer(b'fakedata', dtype=np.uint8)
+        mock_imencode.return_value = (True, encoded_arr)
+        mock_content_file_instance = mock_content_file.return_value
 
-    def test_w12_save_frame_as_image(self, mock_generate_feedback, mock_content_file, mock_imencode, mock_open, mock_path_exists, MockTracker, mock_popen, mock_videocapture):
-        try:
-            mock_imencode.return_value = (True, b'fakedata') # imencode returns bytes
-            mock_content_file_instance = mock_content_file.return_value
+        service = DjangoVideoAnalysisApp(analysis_model=self.mock_analysis_model)
+        frame_to_save = create_mock_frame()
+        field_name = 'hit_frame'
+        success = service.save_frame_as_image(frame_to_save, field_name)
 
-            service = DjangoVideoAnalysisApp(analysis_model=self.mock_analysis_model)
-            frame_to_save = create_mock_frame()
-            field_name = 'hit_frame'
-            success = service.save_frame_as_image(frame_to_save, field_name)
+        self.assertTrue(success)
+        mock_imencode.assert_called_once_with('.jpg', frame_to_save, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        mock_content_file.assert_called_once_with(b'fakedata')
+        model_field_save_mock = getattr(self.mock_analysis_model, field_name).save
+        model_field_save_mock.assert_called_once_with(f"{field_name}_{self.mock_analysis_model.id}.jpg", mock_content_file_instance)
 
-            self.assertTrue(success)
-            mock_imencode.assert_called_once_with('.jpg', frame_to_save)
-            # ContentFile takes the bytes directly
-            mock_content_file.assert_called_once_with(b'fakedata')
-            model_field_save_mock = getattr(self.mock_analysis_model, field_name).save
-            model_field_save_mock.assert_called_once_with(f"{field_name}_{self.mock_analysis_model.id}.jpg", mock_content_file_instance)
-
-            # Test failure case: imencode fails
-            mock_imencode.reset_mock(); mock_content_file.reset_mock(); model_field_save_mock.reset_mock()
-            mock_imencode.return_value = (False, None)
-            success = service.save_frame_as_image(frame_to_save, field_name)
-            self.assertFalse(success)
-
-        except AttributeError:
-             self.skipTest("Skipping W12: DjangoVideoAnalysisApp missing 'save_frame_as_image'.")
-
-
-    # W13 is removed as make_json_serializable is internal to analyze_video
+        mock_imencode.reset_mock()
+        mock_content_file.reset_mock()
+        model_field_save_mock.reset_mock()
+        mock_imencode.return_value = (False, None)
+        self.assertFalse(service.save_frame_as_image(frame_to_save, field_name))
 
 
 class ViewTests(TestCase):
     def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
         self.client = Client()
-        self.user_a = User.objects.create_user('userA', 'a@a.com', 'password')
-        self.user_b = User.objects.create_user('userB', 'b@b.com', 'password')
+        self.user_a = User.objects.create_user('userA', 'a@a.com', 'StrongTestPassword!99')
+        self.user_b = User.objects.create_user('userB', 'b@b.com', 'StrongTestPassword!99')
         self.analysis_a = VideoAnalysis.objects.create(
             user=self.user_a,
-            input_video=SimpleUploadedFile("vid_a.mp4", b"a", "video/mp4"),
-            shot_type='smash'
+            input_video=SimpleUploadedFile("vid_a.mp4", MP4_MAGIC, "video/mp4"),
+            shot_type='smash',
         )
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
 
     def test_w15_delete_analysis_view_permissions(self):
         delete_url = reverse('analyzer:delete_analysis', args=[self.analysis_a.id])
 
-        self.client.login(username='userB', password='password')
+        self.client.login(username='userB', password='StrongTestPassword!99')
         response = self.client.post(delete_url)
         self.assertEqual(response.status_code, 404)
         self.assertTrue(VideoAnalysis.objects.filter(id=self.analysis_a.id).exists())
 
-        self.client.login(username='userA', password='password')
-        with mock.patch('os.remove'):
-             response = self.client.post(delete_url)
+        self.client.login(username='userA', password='StrongTestPassword!99')
+        response = self.client.post(delete_url)
         self.assertEqual(response.status_code, 302)
         self.assertRedirects(response, reverse('analyzer:analysis_history'))
         self.assertFalse(VideoAnalysis.objects.filter(id=self.analysis_a.id).exists())
 
     def test_w16_upload_video_view_post(self):
-        self.client.login(username='userA', password='password')
+        self.client.login(username='userA', password='StrongTestPassword!99')
         upload_url = reverse('analyzer:upload_video')
-        dummy_video = SimpleUploadedFile("test_upload.mp4", b"content", "video/mp4")
+        dummy_video = SimpleUploadedFile("test_upload.mp4", MP4_MAGIC + b"payload", "video/mp4")
         post_data = {'shot_type': 'clear', 'process_interval': 3, 'input_video': dummy_video}
 
         response = self.client.post(upload_url, post_data, follow=False)
@@ -521,20 +492,28 @@ class ViewTests(TestCase):
         if os.path.exists(new_analysis.input_video.path):
             new_analysis.delete()
 
+
 class ModelTests(TestCase):
     def setUp(self):
-        self.user = User.objects.create_user('modeltestuser', 'test@model.com', 'password')
-        self.dummy_video_file = SimpleUploadedFile("model_video.mp4", b"file_content", content_type="video/mp4")
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+        self.user = User.objects.create_user('modeltestuser', 'test@model.com', 'StrongTestPassword!99')
+        self.dummy_video_file = SimpleUploadedFile("model_video.mp4", MP4_MAGIC, content_type="video/mp4")
         self.dummy_image_file = SimpleUploadedFile("model_frame.jpg", b"image_content", content_type="image/jpeg")
         self.dummy_video_file.seek(0)
         self.dummy_image_file.seek(0)
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
 
     def test_w14_model_delete_cleans_files(self):
         analysis = VideoAnalysis.objects.create(
             user=self.user,
             input_video=self.dummy_video_file,
-            output_video=SimpleUploadedFile("model_output.mp4", b"out", content_type="video/mp4"),
-            hit_frame=self.dummy_image_file
+            output_video=SimpleUploadedFile("model_output.mp4", MP4_MAGIC + b"out", content_type="video/mp4"),
+            hit_frame=self.dummy_image_file,
         )
         input_path = analysis.input_video.path
         output_path = analysis.output_video.path

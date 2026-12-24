@@ -35,7 +35,7 @@ A Django web application for 3D badminton biomechanics, shuttlecock trajectory t
 | **Analysis #8 End-to-End Runtime** | `~125s` | **`19.15s` cold / `7.23s` warm** | **`~17.3×` faster** |
 | **Media Storage (`badminton/media/`)** | `308.68 MiB` (`234` files) | **`47.76 MiB` (`43` files)** *(post-cleanup)* | **`-84.5%`** |
 | **Security Deploy Check (`DEBUG=False`)** | `12` vulnerabilities | **`0` warnings** | Hardened |
-| **Automated Verification Suite** | — | **`47 / 47` passed** | Passing |
+| **Automated Verification Suite** | — | **`63 / 63` passed** *(incl. legacy `tests.py`)* | Passing |
 
 Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG.md](CHANGELOG.md#200---2026-12-24)**.
 
@@ -53,6 +53,16 @@ Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG.md](C
   ```
 
 ### Local Model Weights
+Verify or download all public pretrained checkpoints with SHA-256 verification:
+```bash
+cd badminton
+python manage.py download_models --check            # verify existing weights & SHA-256
+python manage.py download_models --dry-run          # preview actions
+python manage.py download_models                    # download public pretrained weights
+python manage.py download_models --include-optional # also fetch instanthmr-medium-fit2.onnx
+```
+*(Custom-trained `TrackNetBeta.pt` and `rfdetr-nano-shuttlecock.pth` are generated locally via `badminton/training/`.)*
+
 | Path | Size | License / Role |
 |---|---|---|
 | `badminton/models/instanthmr/instanthmr-small-fit1.onnx` | `67.6 MB` | Active default 3D pose model |
@@ -141,12 +151,11 @@ python badminton/training/train_tracknetv6.py       # Train TrackNetBeta.pt (FP3
 python badminton/training/train_rfdetr_shuttle.py   # Fine-tune rfdetr-nano-shuttlecock.pth (Apache 2.0, BF16 AMP)
 ```
 
-### Verification & Tests
+### Verification, Tests & CI
 ```bash
 cd badminton
 python manage.py check
 DJANGO_DEBUG=False python manage.py check --deploy
-python manage.py test analyzer.test_qwen_feedback analyzer.test_media_range analyzer.test_upgrades analyzer.test_security
+python manage.py test analyzer
 ```
-
-*(Note: 4 legacy tests in `analyzer/tests.py` target pre-TrackNetV6/pre-RF-DETR mocks and are excluded from the active suite.)*
+GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) automatically runs `manage.py check`, `manage.py check --deploy`, `download_models --dry-run`, and the full `manage.py test analyzer` suite on pushes and pull requests to `main`. Line endings are normalized across OSes via [`.gitattributes`](.gitattributes).

@@ -10,6 +10,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.1.1] - 2026-12-24
+
+### Added
+- **Model bootstrapper (`download_models`):** Added `badminton/analyzer/management/commands/download_models.py` with SHA-256 manifest verification, atomic `.part` downloads, and `--check`, `--strict`, `--dry-run`, `--group`, `--only`, `--include-optional`, `--force`, and `--skip-verify` flags.
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** Automatically runs `manage.py check`, `DJANGO_DEBUG=False manage.py check --deploy`, `download_models --dry-run`, and full `manage.py test analyzer` on pushes and PRs to `main`.
+- **Line-ending normalization (`.gitattributes`):** Enforces LF across text files (CRLF for `.bat`/`.ps1`) and marks media/model binaries explicitly so Windows `git status` stays clean.
+
+### Fixed
+- **Legacy unit tests (`badminton/analyzer/tests.py`):** Updated `W1`–`W16` mocks from retired `YOLO` / old `analyze_video()` signatures to `RF-DETR Nano` / `TrackNetV6` / `InstantHMR v1.1` / single-pass `cap.grab()`, added isolated temp `MEDIA_ROOT` + MP4 magic bytes, so plain `python manage.py test analyzer` passes cleanly (`63 / 63` tests, `0` leaked media files).
+
+---
+
 ## [2.1.0] - 2026-12-24
 
 Commits: `60268c4`, `34093da`
@@ -205,7 +217,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v1.0.0...v1.1.0

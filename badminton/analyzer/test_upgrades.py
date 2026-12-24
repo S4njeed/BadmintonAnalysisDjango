@@ -865,3 +865,42 @@ class LeftHandedSupportTests(TestCase):
         self.assertEqual(detail.status_code, 200)
         self.assertIn(b"Left-Handed (auto)", detail.content)
         self.assertIn(b'"dominant_hand": "left"', detail.content)
+
+
+class DownloadModelsCommandTests(TestCase):
+    def test_dry_run_and_atomic_sha256_download(self):
+        import hashlib
+        from io import StringIO
+        from django.core.management import call_command
+        from analyzer.management.commands.download_models import compute_sha256, download_file_atomic
+
+        out = StringIO()
+        call_command("download_models", "--dry-run", "--skip-verify", stdout=out)
+        text = out.getvalue()
+        self.assertIn("Summary: checked=", text)
+
+        payload = b"atomic-model-weight-bytes"
+        expected = hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "weights.bin")
+
+            class _FakeResp:
+                headers = {"Content-Length": str(len(payload))}
+                def raise_for_status(self): pass
+                def iter_content(self, chunk_size=1024): yield payload
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+
+            with mock.patch("analyzer.management.commands.download_models.requests.get", return_value=_FakeResp()):
+                digest = download_file_atomic("https://example.com/weights.bin", dest, expected_sha256=expected)
+            self.assertEqual(digest, expected)
+            self.assertEqual(compute_sha256(dest), expected)
+            self.assertFalse(os.path.exists(dest + ".part"))
+
+            # Checksum mismatch must fail and leave no .part file
+            bad_dest = os.path.join(tmp, "bad.bin")
+            with mock.patch("analyzer.management.commands.download_models.requests.get", return_value=_FakeResp()):
+                with self.assertRaises(ValueError):
+                    download_file_atomic("https://example.com/bad.bin", bad_dest, expected_sha256="0" * 64)
+            self.assertFalse(os.path.exists(bad_dest))
+            self.assertFalse(os.path.exists(bad_dest + ".part"))

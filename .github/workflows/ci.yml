@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install system dependencies (FFmpeg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install Python dependencies (CPU PyTorch + app stack)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install django opencv-python-headless numpy Pillow requests supervision scipy scikit-learn onnxruntime
+
+      - name: Run Django system check
+        run: python badminton/manage.py check
+
+      - name: Run Django production deploy check
+        env:
+          DJANGO_DEBUG: "False"
+        run: python badminton/manage.py check --deploy
+
+      - name: Verify model manifest command
+        run: python badminton/manage.py download_models --dry-run
+
+      - name: Run full analyzer test suite
+        env:
+          DJANGO_DEBUG: "True"
+        run: python badminton/manage.py test analyzer --verbosity=2
