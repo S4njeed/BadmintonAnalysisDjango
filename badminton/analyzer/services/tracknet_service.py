@@ -5,6 +5,7 @@ Uses TrackNetV6 (TrackNetBeta.pt when supplied) with FPS-normalized (~33ms)
 slow-panning background false positives across any frame rate (30-240 fps).
 """
 
+import math
 import os
 import sys
 import threading
@@ -59,9 +60,24 @@ class TrackNetV6Tracker:
     INPUT_WIDTH = 512
     INPUT_HEIGHT = 288
 
-    def __init__(self, model_path: Optional[str] = None, threshold: float = 0.50, box_radius: int = 12):
+    def __init__(
+        self,
+        model_path: Optional[str] = None,
+        threshold: float = 0.50,
+        continue_threshold: float = 0.32,
+        hysteresis_max_gap_sec: float = 0.16,
+        hysteresis_base_radius_px: float = 95.0,
+        box_radius: int = 12,
+    ):
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.threshold = threshold
+        self.threshold = float(threshold)
+        self.continue_threshold = float(continue_threshold)
+        self.hysteresis_max_gap_sec = float(hysteresis_max_gap_sec)
+        self.hysteresis_base_radius_px = float(hysteresis_base_radius_px)
+        self.hysteresis_recoveries = 0
+        self.effective_fps: float = 30.0
+        self._last_det: Optional[Tuple[int, float, float]] = None
+        self._last_vel: Tuple[float, float] = (0.0, 0.0)
         self.box_radius = box_radius
         self.seq_len = 3
         self.temporal_lag: int = 1
@@ -83,13 +99,30 @@ class TrackNetV6Tracker:
         else:
             print("[TrackNetV6] TrackNetBeta.pt not found; using motion-gated RF-DETR Nano shuttlecock detector.")
 
+    def reset(self) -> None:
+        """Reset transient tracking and hysteresis state."""
+        self.frame_buffer.clear()
+        self.bgr_history.clear()
+        self.gray_history.clear()
+        self.prev_gray = None
+        self._last_gray_cache = None
+        self.trajectory.clear()
+        self.frame_index = 0
+        self.hysteresis_recoveries = 0
+        self._last_det = None
+        self._last_vel = (0.0, 0.0)
+
     def configure_fps(self, video_fps: float, process_interval: int = 1) -> None:
         """Normalize temporal frame spacing to ~33 ms (~30 fps) regardless of source FPS."""
         effective_fps = max(1.0, float(video_fps) / max(1, int(process_interval)))
+        self.effective_fps = effective_fps
         self.temporal_lag = max(1, int(round(effective_fps / 30.0)))
         self.bgr_history = deque(maxlen=2 * self.temporal_lag + 1)
         self.gray_history = deque(maxlen=self.temporal_lag + 1)
         self.prev_gray = None
+        self._last_det = None
+        self._last_vel = (0.0, 0.0)
+        self.hysteresis_recoveries = 0
         print(f"[TrackNetV6] Configured temporal_lag={self.temporal_lag} for effective_fps={effective_fps:.1f}")
 
     def _candidate_paths(self, filename: str, explicit_path: Optional[str] = None) -> List[str]:
@@ -323,8 +356,32 @@ class TrackNetV6Tracker:
             processed.append(tensor)
         return torch.cat(processed, dim=0).unsqueeze(0).to(self.device)
 
-    def _extract_center_from_heatmap(self, heatmap: np.ndarray) -> Optional[Tuple[float, float]]:
-        binary = (heatmap > self.threshold).astype(np.uint8)
+    def _extract_center_from_heatmap(
+        self,
+        heatmap: np.ndarray,
+        thresh: Optional[float] = None,
+        roi_hm: Optional[Tuple[float, float, float]] = None,
+    ) -> Optional[Tuple[float, float]]:
+        use_thresh = self.threshold if thresh is None else float(thresh)
+        hm_h, hm_w = heatmap.shape[:2]
+        x0, y0 = 0, 0
+        work = heatmap
+        if roi_hm is not None:
+            rcx, rcy, rad = float(roi_hm[0]), float(roi_hm[1]), max(4.0, float(roi_hm[2]))
+            x0 = max(0, int(math.floor(rcx - rad)))
+            y0 = max(0, int(math.floor(rcy - rad)))
+            x1 = min(hm_w, int(math.ceil(rcx + rad)) + 1)
+            y1 = min(hm_h, int(math.ceil(rcy + rad)) + 1)
+            if x1 <= x0 or y1 <= y0:
+                return None
+            work = heatmap[y0:y1, x0:x1]
+            # Circular mask inside ROI to prevent corner false positives
+            yy, xx = np.ogrid[y0:y1, x0:x1]
+            mask = ((xx - rcx) ** 2 + (yy - rcy) ** 2) <= (rad * rad)
+            binary = ((work > use_thresh) & mask).astype(np.uint8)
+        else:
+            binary = (work > use_thresh).astype(np.uint8)
+
         if np.amax(binary) == 0:
             return None
 
@@ -332,10 +389,77 @@ class TrackNetV6Tracker:
         if cnts:
             best_cnt = max(cnts, key=cv2.contourArea)
             x, y, bw, bh = cv2.boundingRect(best_cnt)
-            return float(x + bw / 2.0), float(y + bh / 2.0)
+            return float(x0 + x + bw / 2.0), float(y0 + y + bh / 2.0)
 
-        max_pos = np.unravel_index(np.argmax(heatmap), heatmap.shape)
-        return float(max_pos[1]), float(max_pos[0])
+        max_pos = np.unravel_index(np.argmax(work * binary), work.shape)
+        return float(x0 + max_pos[1]), float(y0 + max_pos[0])
+
+    def _extract_with_hysteresis(
+        self,
+        heatmap: np.ndarray,
+        frame_idx: int,
+        orig_wh: Tuple[int, int],
+    ) -> Optional[Tuple[float, float]]:
+        """
+        Try high initiation threshold globally first; if missed while a shuttle track is
+        active, retry with lower continuation threshold inside a predicted flight corridor.
+        Returns (hm_x, hm_y) or None.
+        """
+        orig_w, orig_h = float(orig_wh[0]), float(orig_wh[1])
+        sx = orig_w / float(self.INPUT_WIDTH)
+        sy = orig_h / float(self.INPUT_HEIGHT)
+
+        center = self._extract_center_from_heatmap(heatmap, thresh=self.threshold)
+        recovered = False
+        last_det = getattr(self, '_last_det', None)
+        last_vel = getattr(self, '_last_vel', (0.0, 0.0))
+        cont_th = float(getattr(self, 'continue_threshold', 0.32))
+        max_gap_sec = float(getattr(self, 'hysteresis_max_gap_sec', 0.16))
+        base_rad_px = float(getattr(self, 'hysteresis_base_radius_px', 95.0))
+        eff_fps = max(1.0, float(getattr(self, 'effective_fps', 30.0)))
+
+        if center is None and last_det is not None and cont_th < self.threshold:
+            last_f, last_cx, last_cy = last_det
+            df = int(frame_idx) - int(last_f)
+            max_gap_f = max(2, int(round(max_gap_sec * eff_fps)))
+            if 1 <= df <= max_gap_f:
+                dt_sec = df / eff_fps
+                vx, vy = last_vel
+                pred_cx = last_cx + vx * df
+                pred_cy = last_cy + vy * df
+                pred_hm_x = pred_cx / max(1e-6, sx)
+                pred_hm_y = pred_cy / max(1e-6, sy)
+                rad_px = base_rad_px + dt_sec * 1400.0
+                rad_hm = max(18.0, min(75.0, rad_px / max(1e-6, 0.5 * (sx + sy))))
+                center = self._extract_center_from_heatmap(
+                    heatmap,
+                    thresh=cont_th,
+                    roi_hm=(pred_hm_x, pred_hm_y, rad_hm),
+                )
+                if center is not None:
+                    recovered = True
+
+        if center is None:
+            return None
+
+        hm_x, hm_y = center
+        cx = hm_x * sx
+        cy = hm_y * sy
+        if last_det is not None:
+            df = int(frame_idx) - int(last_det[0])
+            if df > 0:
+                nvx = (cx - last_det[1]) / float(df)
+                nvy = (cy - last_det[2]) / float(df)
+                # Gentle EMA smoothing on per-frame velocity for stable ROI prediction
+                self._last_vel = (0.65 * nvx + 0.35 * last_vel[0], 0.65 * nvy + 0.35 * last_vel[1])
+            else:
+                self._last_vel = (0.0, 0.0)
+        else:
+            self._last_vel = (0.0, 0.0)
+        self._last_det = (int(frame_idx), float(cx), float(cy))
+        if recovered:
+            self.hysteresis_recoveries = int(getattr(self, 'hysteresis_recoveries', 0)) + 1
+        return hm_x, hm_y
 
     def detect_batch(
         self,
@@ -394,7 +518,7 @@ class TrackNetV6Tracker:
             for f in small_bgr_frames
         ]
 
-        assigned = [False] * n
+        assigned_hm: List[Optional[np.ndarray]] = [None] * n
         for b_start in range(0, len(triplets), max(1, int(batch_size))):
             chunk_trips = triplets[b_start:b_start + max(1, int(batch_size))]
             batch_tensor = torch.stack(
@@ -419,23 +543,30 @@ class TrackNetV6Tracker:
                 # Prefer sharp ch2 (slot 2) and ch1 (slot 1); fall back to ch0 only if unassigned
                 for slot in (2, 1, 0):
                     f_pos = trip[slot]
-                    if assigned[f_pos]:
+                    if assigned_hm[f_pos] is not None:
                         continue
                     if slot == 0 and n_ch >= 3:
                         continue
                     ch_idx = min(slot, n_ch - 1)
-                    center = self._extract_center_from_heatmap(hms[ch_idx])
-                    assigned[f_pos] = True
-                    if center is None:
-                        continue
-                    cx = center[0] * sx
-                    cy = center[1] * sy
-                    results[int(frame_indices[f_pos])] = np.array([
-                        max(0.0, cx - r),
-                        max(0.0, cy - r),
-                        min(orig_w, cx + r),
-                        min(orig_h, cy + r),
-                    ], dtype=np.float32)
+                    assigned_hm[f_pos] = hms[ch_idx]
+
+        # Run dual-threshold hysteresis in chronological order along the flight path
+        for f_pos in range(n):
+            hm = assigned_hm[f_pos]
+            if hm is None:
+                continue
+            fi = int(frame_indices[f_pos])
+            center = self._extract_with_hysteresis(hm, frame_idx=fi, orig_wh=orig_wh)
+            if center is None:
+                continue
+            cx = center[0] * sx
+            cy = center[1] * sy
+            results[fi] = np.array([
+                max(0.0, cx - r),
+                max(0.0, cy - r),
+                min(orig_w, cx + r),
+                min(orig_h, cy + r),
+            ], dtype=np.float32)
 
         return results
 
@@ -483,7 +614,7 @@ class TrackNetV6Tracker:
         if heatmap.ndim == 3:
             heatmap = heatmap[-1]
 
-        center = self._extract_center_from_heatmap(heatmap)
+        center = self._extract_with_hysteresis(heatmap, frame_idx=current_idx, orig_wh=(w, h))
         if center is None:
             return None
 

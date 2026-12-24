@@ -904,3 +904,60 @@ class DownloadModelsCommandTests(TestCase):
                     download_file_atomic("https://example.com/bad.bin", bad_dest, expected_sha256="0" * 64)
             self.assertFalse(os.path.exists(bad_dest))
             self.assertFalse(os.path.exists(bad_dest + ".part"))
+
+
+class ShuttleAccuracyWinsTests(TestCase):
+    def test_tracknet_hysteresis_recovers_near_corridor_and_rejects_far_bg(self):
+        from analyzer.services.tracknet_service import TrackNetV6Tracker
+
+        tracker = TrackNetV6Tracker(model_path="nonexistent_missing_path.pt", threshold=0.50, continue_threshold=0.32)
+        tracker.configure_fps(30.0, process_interval=1)
+
+        # Frame 1: strong 0.75 peak initializes active track at heatmap (100, 100)
+        hm1 = np.zeros((tracker.INPUT_HEIGHT, tracker.INPUT_WIDTH), dtype=np.float32)
+        hm1[98:103, 98:103] = 0.75
+        c1 = tracker._extract_with_hysteresis(hm1, frame_idx=1, orig_wh=(512, 288))
+        self.assertIsNotNone(c1)
+        self.assertAlmostEqual(c1[0], 100.5, delta=1.5)
+        self.assertEqual(tracker.hysteresis_recoveries, 0)
+
+        # Frame 2: only weak 0.38 peak far away in background -> MUST be rejected
+        hm_far = np.zeros((tracker.INPUT_HEIGHT, tracker.INPUT_WIDTH), dtype=np.float32)
+        hm_far[240:245, 440:445] = 0.38
+        self.assertIsNone(tracker._extract_with_hysteresis(hm_far, frame_idx=2, orig_wh=(512, 288)))
+        self.assertEqual(tracker.hysteresis_recoveries, 0)
+
+        # Frame 2: weak 0.38 peak inside predicted flight corridor -> MUST recover
+        hm_near = np.zeros((tracker.INPUT_HEIGHT, tracker.INPUT_WIDTH), dtype=np.float32)
+        hm_near[104:109, 110:115] = 0.38
+        c2 = tracker._extract_with_hysteresis(hm_near, frame_idx=2, orig_wh=(512, 288))
+        self.assertIsNotNone(c2)
+        self.assertAlmostEqual(c2[0], 112.5, delta=1.5)
+        self.assertEqual(tracker.hysteresis_recoveries, 1)
+
+    def test_select_best_rfdetr_checkpoint_prefers_peak_f1(self):
+        import sys
+        train_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "training"))
+        if train_dir not in sys.path:
+            sys.path.insert(0, train_dir)
+        from train_rfdetr_shuttle import select_best_rfdetr_checkpoint
+
+        with tempfile.TemporaryDirectory() as tmp:
+            csv_path = os.path.join(tmp, "metrics.csv")
+            with open(csv_path, "w", encoding="utf-8") as f:
+                f.write("epoch,val/F1,val/mAP_50\n")
+                f.write("5,0.5800,0.5100\n")
+                f.write("6,0.6233,0.5519\n")
+                f.write("10,0.6059,0.5403\n")
+                f.write("11,0.5914,0.5205\n")
+            ep6 = os.path.join(tmp, "checkpoint_06_ema.pth")
+            ema = os.path.join(tmp, "checkpoint_best_ema.pth")
+            with open(ep6, "wb") as f:
+                f.write(b"ep6")
+            with open(ema, "wb") as f:
+                f.write(b"ema")
+            self.assertEqual(select_best_rfdetr_checkpoint(tmp), ep6)
+
+            # Without per-epoch file, falls back to checkpoint_best_ema.pth
+            os.remove(ep6)
+            self.assertEqual(select_best_rfdetr_checkpoint(tmp), ema)

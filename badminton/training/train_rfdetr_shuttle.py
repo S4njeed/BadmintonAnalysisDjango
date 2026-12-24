@@ -1,14 +1,16 @@
 """
 Convert our expanded multi-environment YOLO shuttlecock dataset (yolo_multi/)
 into COCO JSON format (zero-copy hardlinks) and fine-tune Apache-2.0
-RF-DETR Nano (resolution=512) as the shuttlecock box-detection fallback.
+RF-DETR Nano (default resolution=640, peak val/F1 checkpoint selection)
+as the shuttlecock box-detection fallback.
 Exports best checkpoint to badminton/models/rfdetr-nano-shuttlecock.pth.
 """
 
+import csv
 import json
 import os
 import shutil
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import cv2
 
@@ -131,6 +133,54 @@ def prepare_coco_dataset() -> None:
     print(f"  valid: {va}")
 
 
+def select_best_rfdetr_checkpoint(run_dir: str) -> Optional[str]:
+    """
+    Prefer the per-epoch checkpoint matching peak val/F1 (tie-break val/mAP_50)
+    from metrics.csv; fall back cleanly to EMA / total / regular best checkpoints.
+    """
+    metrics_path = os.path.join(run_dir, 'metrics.csv')
+    best_epoch: Optional[int] = None
+    best_key = (-1.0, -1.0)
+    if os.path.isfile(metrics_path):
+        with open(metrics_path, 'r', encoding='utf-8', newline='') as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                f1_raw = (row.get('val/F1') or '').strip()
+                if not f1_raw:
+                    continue
+                try:
+                    f1_val = float(f1_raw)
+                    map50_val = float((row.get('val/mAP_50') or '0').strip() or 0.0)
+                    ep_val = int(float((row.get('epoch') or '').strip()))
+                except ValueError:
+                    continue
+                key = (f1_val, map50_val)
+                if key > best_key:
+                    best_key = key
+                    best_epoch = ep_val
+
+    if best_epoch is not None:
+        # RF-DETR writes 0-indexed epochs in metrics.csv; check both epoch and epoch+1 names
+        for ep_num in (best_epoch, best_epoch + 1):
+            for pattern in (
+                f'checkpoint_{ep_num:02d}_ema.pth',
+                f'checkpoint_{ep_num:02d}.pth',
+                f'checkpoint{ep_num:04d}.pth',
+                f'checkpoint_{ep_num:02d}.ckpt',
+                f'checkpoint_{ep_num}.pth',
+            ):
+                cand = os.path.join(run_dir, pattern)
+                if os.path.isfile(cand):
+                    return cand
+
+    fallback_candidates = [
+        os.path.join(run_dir, 'checkpoint_best_ema.pth'),
+        os.path.join(run_dir, 'checkpoint_best_total.pth'),
+        os.path.join(run_dir, 'checkpoint_best_regular.pth'),
+    ]
+    return next((p for p in fallback_candidates if os.path.isfile(p)), None)
+
+
 def main():
     prepare_coco_dataset()
 
@@ -147,7 +197,7 @@ def main():
     batch_size = int(os.environ.get('RFDETR_BATCH_SIZE', '4'))
     grad_accum = int(os.environ.get('RFDETR_GRAD_ACCUM', '4'))
     epochs = int(os.environ.get('RFDETR_EPOCHS', '12'))
-    resolution = int(os.environ.get('RFDETR_RES', '512'))
+    resolution = int(os.environ.get('RFDETR_RES', '640'))
 
     print(
         f"Training RFDETRNano shuttlecock detector: res={resolution}, epochs={epochs}, "
@@ -170,17 +220,12 @@ def main():
         early_stopping_patience=4,
         run_test=False,
         tensorboard=False,
-        checkpoint_interval=epochs,
+        checkpoint_interval=1,
         eval_backend='hotcoco',
         dataset_file='roboflow',
     )
 
-    best_candidates = [
-        os.path.join(RUN_OUT_DIR, 'checkpoint_best_ema.pth'),
-        os.path.join(RUN_OUT_DIR, 'checkpoint_best_total.pth'),
-        os.path.join(RUN_OUT_DIR, 'checkpoint_best_regular.pth'),
-    ]
-    best_ckpt = next((p for p in best_candidates if os.path.exists(p)), None)
+    best_ckpt = select_best_rfdetr_checkpoint(RUN_OUT_DIR)
     if best_ckpt is None:
         raise FileNotFoundError(f"No best checkpoint found in {RUN_OUT_DIR}")
 

@@ -10,6 +10,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.2.0] - 2026-12-24
+
+### Added
+- **Dual-threshold TrackNetV6 hysteresis (`tracknet_service.py`):** High initiation threshold (`0.50`) globally paired with a lower continuation threshold (`0.32`) inside a circular velocity-predicted flight corridor ROI (`hysteresis_max_gap_sec=0.16`, `hysteresis_base_radius_px=95.0`) to recover blurry mid-smash frames without reintroducing background false positives; added `reset()` and `hysteresis_recoveries` tracking.
+- **Peak-F1 RF-DETR checkpoint selection (`train_rfdetr_shuttle.py`):** Added `select_best_rfdetr_checkpoint()` selecting the peak `val/F1` (tie-break `val/mAP_50`) epoch from `metrics.csv` with fallback to `checkpoint_best_ema.pth`.
+- **Tests:** Added `ShuttleAccuracyWinsTests` in `test_upgrades.py`.
+
+### Changed
+- **RF-DETR Nano shuttlecock training defaults (`train_rfdetr_shuttle.py`):** Raised default `RFDETR_RES` from `512` to `640` and switched `checkpoint_interval` to `1` so peak-F1 epochs are preserved.
+
+---
+
 ## [2.1.1] - 2026-12-24
 
 ### Added
@@ -217,7 +229,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.1...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.2.0...HEAD
+[2.2.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v1.1.0...v2.0.0
