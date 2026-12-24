@@ -314,10 +314,26 @@
                         <div class="kpi-label">{% if hit_footwork %}3D Footwork Base{% else %}Shuttle Tracking{% endif %}</div>
                         {% if hit_footwork %}
                         <div class="kpi-value">{{ hit_footwork.stance_width_m|default_if_none:"N/A" }}m stance</div>
-                        <div class="small text-muted">Contact above head: {{ hit_footwork.contact_above_head_m|default_if_none:"N/A" }}m</div>
+                        <div class="small text-muted">
+                            {% if analysis.analysis_summary.shuttle_physics.shuttle_speed_kmh %}
+                                {{ analysis.analysis_summary.shuttle_physics.shuttle_speed_kmh|floatformat:0 }} km/h{% if analysis.analysis_summary.shuttle_physics.attack_angle_deg is not None %} · {{ analysis.analysis_summary.shuttle_physics.attack_angle_deg|floatformat:1 }}°{% endif %}
+                            {% else %}
+                                Contact above head: {{ hit_footwork.contact_above_head_m|default_if_none:"N/A" }}m
+                            {% endif %}
+                        </div>
                         {% else %}
-                        <div class="kpi-value">{{ analysis.analysis_summary.shuttle_physics.smoothed_detections|default:"0" }} pts</div>
-                        <div class="small text-muted">FPS: {{ analysis.analysis_summary.video_fps|floatformat:0 }}</div>
+                        <div class="kpi-value">
+                            {% if analysis.analysis_summary.shuttle_physics.shuttle_speed_kmh %}
+                                {{ analysis.analysis_summary.shuttle_physics.shuttle_speed_kmh|floatformat:0 }} km/h
+                            {% else %}
+                                {{ analysis.analysis_summary.shuttle_physics.smoothed_detections|default:"0" }} pts
+                            {% endif %}
+                        </div>
+                        <div class="small text-muted">
+                            {% if analysis.analysis_summary.shuttle_physics.attack_angle_deg is not None %}
+                                Attack {{ analysis.analysis_summary.shuttle_physics.attack_angle_deg|floatformat:1 }}° ·
+                            {% endif %}FPS: {{ analysis.analysis_summary.video_fps|floatformat:0 }}
+                        </div>
                         {% endif %}
                     </div>
                 </div>
@@ -592,6 +608,33 @@
                     <h3 class="h6 mb-0"><i class="fas fa-cog me-2"></i>Tracking &amp; Physics Summary</h3>
                 </div>
                 <div class="card-body p-3 small">
+                    <div class="row g-2 mb-2">
+                        <div class="col-6">
+                            <div class="text-muted">Launch Speed</div>
+                            <div class="fw-bold">
+                                {% if analysis.analysis_summary.shuttle_physics.shuttle_speed_kmh is not None %}
+                                    {{ analysis.analysis_summary.shuttle_physics.shuttle_speed_kmh|floatformat:1 }} km/h
+                                    {% if analysis.analysis_summary.shuttle_physics.speed_source == 'court_3d' %}
+                                        <span class="badge bg-success ms-1">3D Court</span>
+                                    {% elif analysis.analysis_summary.shuttle_physics.speed_source == 'body_scale_est' %}
+                                        <span class="badge bg-secondary ms-1">Est.</span>
+                                    {% endif %}
+                                {% else %}
+                                    N/A
+                                {% endif %}
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="text-muted">Attack Angle</div>
+                            <div class="fw-bold">
+                                {% if analysis.analysis_summary.shuttle_physics.attack_angle_deg is not None %}
+                                    {{ analysis.analysis_summary.shuttle_physics.attack_angle_deg|floatformat:1 }}°
+                                {% else %}
+                                    N/A
+                                {% endif %}
+                            </div>
+                        </div>
+                    </div>
                     <div class="d-flex justify-content-between mb-1">
                         <span><strong>Shuttle Track Points:</strong> {{ analysis.analysis_summary.shuttle_physics.smoothed_detections|default:"0" }} (outliers rejected: {{ analysis.analysis_summary.shuttle_physics.outliers_rejected|default:"0" }})</span>
                     </div>

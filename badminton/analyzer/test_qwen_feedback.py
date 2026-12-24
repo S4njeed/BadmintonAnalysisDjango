@@ -317,3 +317,18 @@ class AnalysisDetailContextTests(TestCase):
         self.assertEqual(diag["dominant_hand"], "left")
         self.assertIn("left hitting elbow", diag["hit_elbow"]["cue"])
         self.assertIn("left hitting elbow", diag["hit_shoulder"]["cue"])
+
+    def test_diagnoses_include_shuttle_launch_and_flat_smash_cue(self):
+        from analyzer.services.ollama_feedback_service import build_biomechanical_diagnoses
+
+        diag = build_biomechanical_diagnoses({
+            "shot_type": "smash",
+            "shuttle_physics": {
+                "shuttle_speed_kmh": 182.4,
+                "attack_angle_deg": 2.5,
+                "speed_source": "court_3d",
+            },
+        })
+        self.assertIn("shuttle_launch", diag)
+        self.assertEqual(diag["shuttle_launch"]["shuttle_speed_kmh"], 182.4)
+        self.assertIn("flat_smash_angle", diag["shuttle_launch"]["cue"])

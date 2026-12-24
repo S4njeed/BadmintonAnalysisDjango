@@ -1055,3 +1055,39 @@ class PersistentJobAndAsyncFeedbackTests(TestCase):
         self.assertEqual(fb_ready["status"], "ready")
         self.assertTrue(fb_ready["parsed_feedback"]["is_structured"])
         self.assertIn("Good snap", fb_ready["parsed_feedback"]["overall"])
+
+
+class ShuttleLaunchMetricsTests(TestCase):
+    def test_compute_launch_metrics_smash_and_clear(self):
+        from analyzer.services.shuttle_trajectory_service import compute_launch_metrics
+
+        # Steep downward smash moving 1000 px/s right, 1000 px/s down at 100 px/m => ~50.9 km/h, +45 deg
+        smash_traj = [
+            {"frame_idx": 0, "timestamp": 0.00, "x": 100.0, "y": 100.0, "vx": 0.0, "vy": 0.0, "speed_px_s": 0.0},
+            {"frame_idx": 1, "timestamp": 0.04, "x": 140.0, "y": 140.0, "vx": 1000.0, "vy": 1000.0, "speed_px_s": 1414.2},
+            {"frame_idx": 2, "timestamp": 0.08, "x": 180.0, "y": 180.0, "vx": 1000.0, "vy": 1000.0, "speed_px_s": 1414.2},
+        ]
+        m_smash = compute_launch_metrics(smash_traj, hit_event={"timestamp": 0.00}, pixels_per_meter=100.0, speed_source="court_3d")
+        self.assertEqual(m_smash["speed_source"], "court_3d")
+        self.assertAlmostEqual(m_smash["attack_angle_deg"], 45.0, delta=0.2)
+        self.assertAlmostEqual(m_smash["shuttle_speed_kmh"], 50.9, delta=0.3)
+
+        # Upward clear moving 500 px/s right, -866 px/s up => -60 deg
+        clear_traj = [
+            {"frame_idx": 0, "timestamp": 0.00, "x": 100.0, "y": 300.0, "vx": 0.0, "vy": 0.0, "speed_px_s": 0.0},
+            {"frame_idx": 1, "timestamp": 0.05, "x": 125.0, "y": 256.7, "vx": 500.0, "vy": -866.0, "speed_px_s": 1000.0},
+        ]
+        m_clear = compute_launch_metrics(clear_traj, hit_event={"timestamp": 0.00}, pixels_per_meter=None)
+        self.assertIsNone(m_clear["shuttle_speed_kmh"])
+        self.assertAlmostEqual(m_clear["attack_angle_deg"], -60.0, delta=0.5)
+
+    def test_court_world_estimate_pixels_per_meter(self):
+        from analyzer.services.court_world_3d_service import CourtWorld3D
+
+        # Known trapezoid representing a full 6.10m x 13.40m court
+        pts = [[200, 120], [760, 120], [900, 660], [60, 660]]
+        cw = CourtWorld3D(pts, (720, 960), court_region="full")
+        ppm = cw.estimate_pixels_per_meter(480, 400)
+        self.assertIsNotNone(ppm)
+        self.assertGreater(ppm, 30.0)
+        self.assertLess(ppm, 300.0)

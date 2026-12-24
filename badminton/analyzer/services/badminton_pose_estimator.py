@@ -18,6 +18,7 @@ from .instanthmr_service import InstantHMREstimator, InstantHMRResult, compute_3
 from .rfdetr_service import RFDETRPersonDetector, RFDETRShuttleDetector
 from .shuttle_trajectory_service import (
     ShuttleKalmanFilter,
+    compute_launch_metrics,
     detect_hit_frame,
     filter_and_smooth_trajectory,
 )
@@ -359,6 +360,12 @@ class BadmintonVideoTracker:
         self._wrist_history_by_hand: Dict[str, List[Tuple[int, float, float]]] = {'right': [], 'left': []}
         self.frame_records: Dict[int, Dict] = {}
         self._physics_hit_event: Optional[Dict] = None
+        self._launch_metrics: Dict[str, Any] = {
+            'shuttle_speed_kmh': None,
+            'attack_angle_deg': None,
+            'launch_speed_px_s': None,
+            'speed_source': 'uncalibrated',
+        }
         self._shuttle_outliers_rejected: int = 0
         self._smoothed_trajectory_count: int = 0
 
@@ -1361,6 +1368,47 @@ class BadmintonVideoTracker:
 
         hit_event = detect_hit_frame(smoothed, self.wrist_history, fps=eff_fps)
         self._physics_hit_event = hit_event
+
+        # Estimate metric pixel scale (calibrated 3D court preferred, else ~0.50 m torso fallback)
+        ppm: Optional[float] = None
+        speed_source = 'uncalibrated'
+        hit_rec_for_scale = None
+        if hit_event is not None and self.frame_records:
+            target_f = int(hit_event['frame_idx'])
+            best_sf = min(self.frame_records.keys(), key=lambda f: abs(f - target_f))
+            hit_rec_for_scale = self.frame_records[best_sf]
+        elif self.frame_records:
+            hit_rec_for_scale = self.frame_records[max(self.frame_records.keys())]
+
+        if self.court_world is not None and hit_rec_for_scale is not None:
+            anchor_xy = None
+            bio_s = hit_rec_for_scale.get('biomechanics_3d')
+            if isinstance(bio_s, dict) and bio_s.get('foot_midpoint_2d'):
+                anchor_xy = bio_s['foot_midpoint_2d']
+            elif isinstance(hit_rec_for_scale.get('keypoints'), np.ndarray) and hit_rec_for_scale['keypoints'].shape[0] > 16:
+                kp_s = hit_rec_for_scale['keypoints']
+                anchor_xy = 0.5 * (kp_s[15, :2] + kp_s[16, :2])
+            if anchor_xy is not None:
+                ppm = self.court_world.estimate_pixels_per_meter(float(anchor_xy[0]), float(anchor_xy[1]))
+                if ppm is not None:
+                    speed_source = 'court_3d'
+
+        if ppm is None and hit_rec_for_scale is not None:
+            kp_s = hit_rec_for_scale.get('keypoints')
+            if isinstance(kp_s, np.ndarray) and kp_s.shape[0] > 12:
+                sh_mid = 0.5 * (kp_s[5, :2] + kp_s[6, :2])
+                hip_mid = 0.5 * (kp_s[11, :2] + kp_s[12, :2])
+                torso_px = float(np.linalg.norm(hip_mid - sh_mid))
+                if torso_px > 20.0:
+                    ppm = torso_px / 0.50
+                    speed_source = 'body_scale_est'
+
+        self._launch_metrics = compute_launch_metrics(
+            smoothed,
+            hit_event=hit_event,
+            pixels_per_meter=ppm,
+            speed_source=speed_source,
+        )
         if not self.frame_records:
             return
 
@@ -1671,6 +1719,10 @@ class BadmintonVideoTracker:
                     'smoothed_detections': self._smoothed_trajectory_count,
                     'outliers_rejected': self._shuttle_outliers_rejected,
                     'hit_event': self._physics_hit_event,
+                    'shuttle_speed_kmh': self._launch_metrics.get('shuttle_speed_kmh'),
+                    'attack_angle_deg': self._launch_metrics.get('attack_angle_deg'),
+                    'launch_speed_px_s': self._launch_metrics.get('launch_speed_px_s'),
+                    'speed_source': self._launch_metrics.get('speed_source', 'uncalibrated'),
                 },
             }
             if footwork_3d:

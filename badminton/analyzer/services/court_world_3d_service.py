@@ -96,6 +96,33 @@ class CourtWorld3D:
         px = cv2.perspectiveTransform(pt, self.inv_homography)[0, 0]
         return int(round(px[0])), int(round(px[1]))
 
+    def estimate_pixels_per_meter(self, u: float, v: float, delta_m: float = 0.25) -> Optional[float]:
+        """
+        Estimate local pixels-per-meter scale around image pixel (u, v) using finite
+        differences (+/- delta_m) on the calibrated BWF court plane.
+        """
+        try:
+            x_m, y_m = self.project_foot_to_court(u, v, clamp=True)
+            step = max(0.05, float(delta_m))
+            p_x1 = np.array([[[x_m - step, y_m]]], dtype=np.float64)
+            p_x2 = np.array([[[x_m + step, y_m]]], dtype=np.float64)
+            p_y1 = np.array([[[x_m, y_m - step]]], dtype=np.float64)
+            p_y2 = np.array([[[x_m, y_m + step]]], dtype=np.float64)
+            ix1 = cv2.perspectiveTransform(p_x1, self.inv_homography)[0, 0]
+            ix2 = cv2.perspectiveTransform(p_x2, self.inv_homography)[0, 0]
+            iy1 = cv2.perspectiveTransform(p_y1, self.inv_homography)[0, 0]
+            iy2 = cv2.perspectiveTransform(p_y2, self.inv_homography)[0, 0]
+            ppm_x = float(np.linalg.norm(ix2 - ix1)) / (2.0 * step)
+            ppm_y = float(np.linalg.norm(iy2 - iy1)) / (2.0 * step)
+            if not (math.isfinite(ppm_x) and math.isfinite(ppm_y)):
+                return None
+            if ppm_x <= 10.0 or ppm_y <= 10.0:
+                return None
+            geom = math.sqrt(ppm_x * ppm_y)
+            return round(geom, 2) if geom > 10.0 else None
+        except Exception:
+            return None
+
     def classify_court_zone(self, x_m: float, y_m: float) -> str:
         """Classify a metric floor position into a human-readable badminton court zone."""
         x_frac = x_m / max(self.width_m, 1e-6)

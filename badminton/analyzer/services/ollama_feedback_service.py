@@ -300,6 +300,25 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
             "travel_m": cw.get("footwork_travel_m"),
         }
 
+    # Shuttlecock launch speed & attack angle checks
+    sp = analysis_summary.get("shuttle_physics")
+    if isinstance(sp, dict):
+        spd_kmh = sp.get("shuttle_speed_kmh")
+        atk_deg = sp.get("attack_angle_deg")
+        if spd_kmh is not None or atk_deg is not None:
+            launch_diag: Dict[str, Any] = {
+                "shuttle_speed_kmh": spd_kmh,
+                "attack_angle_deg": atk_deg,
+                "speed_source": sp.get("speed_source"),
+            }
+            if (
+                str(analysis_summary.get("shot_type") or "").lower() == "smash"
+                and isinstance(atk_deg, (int, float))
+                and atk_deg < 5.0
+            ):
+                launch_diag["cue"] = f"flat_smash_angle ({atk_deg:.1f} deg < 5.0 deg — contact higher/further in front for steeper downward trajectory)"
+            diagnoses["shuttle_launch"] = launch_diag
+
     return diagnoses
 
 

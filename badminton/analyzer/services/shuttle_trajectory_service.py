@@ -292,3 +292,71 @@ def detect_hit_frame(
             }
 
     return best_event
+
+
+def compute_launch_metrics(
+    smoothed_traj: Sequence[Dict[str, Any]],
+    hit_event: Optional[Dict[str, Any]] = None,
+    pixels_per_meter: Optional[float] = None,
+    speed_source: str = "uncalibrated",
+) -> Dict[str, Any]:
+    """
+    Estimate shuttlecock launch speed (px/s and km/h when calibrated) and attack angle (deg).
+    Angle convention (image Y points down):
+      - positive (+deg): downward steep trajectory (e.g. smash / drop)
+      - negative (-deg): upward trajectory (e.g. clear / lift)
+    """
+    empty: Dict[str, Any] = {
+        "shuttle_speed_kmh": None,
+        "attack_angle_deg": None,
+        "launch_speed_px_s": None,
+        "speed_source": "uncalibrated",
+    }
+    if len(smoothed_traj) < 2:
+        return empty
+
+    vx = vy = None
+    if isinstance(hit_event, dict) and hit_event.get("timestamp") is not None:
+        hit_t = float(hit_event["timestamp"])
+        hit_pts = [p for p in smoothed_traj if abs(float(p["timestamp"]) - hit_t) <= 0.025]
+        anchor = min(smoothed_traj, key=lambda p: abs(float(p["timestamp"]) - hit_t)) if not hit_pts else hit_pts[0]
+        out_pts = [
+            p for p in smoothed_traj
+            if 0.02 <= (float(p["timestamp"]) - float(anchor["timestamp"])) <= 0.14
+        ]
+        if out_pts:
+            # Prefer shortest clean outgoing window >= 0.04s to reduce drag underestimation
+            far_pt = next(
+                (p for p in out_pts if (float(p["timestamp"]) - float(anchor["timestamp"])) >= 0.04),
+                out_pts[-1],
+            )
+            dt = max(1e-3, float(far_pt["timestamp"]) - float(anchor["timestamp"]))
+            vx = (float(far_pt["x"]) - float(anchor["x"])) / dt
+            vy = (float(far_pt["y"]) - float(anchor["y"])) / dt
+
+    if vx is None or vy is None:
+        # Fallback: peak speed observation from smoothed trajectory
+        best_pt = max(smoothed_traj, key=lambda p: float(p.get("speed_px_s") or 0.0))
+        if float(best_pt.get("speed_px_s") or 0.0) <= 1e-3:
+            return empty
+        vx = float(best_pt.get("vx") or 0.0)
+        vy = float(best_pt.get("vy") or 0.0)
+
+    speed_px_s = math.hypot(vx, vy)
+    if speed_px_s <= 1e-3:
+        return empty
+
+    attack_angle_deg = math.degrees(math.atan2(vy, max(1e-3, abs(vx))))
+    speed_kmh: Optional[float] = None
+    src = "uncalibrated"
+    if isinstance(pixels_per_meter, (int, float)) and math.isfinite(pixels_per_meter) and pixels_per_meter > 10.0:
+        raw_kmh = (speed_px_s / float(pixels_per_meter)) * 3.6
+        speed_kmh = round(min(480.0, max(0.0, raw_kmh)), 1)
+        src = str(speed_source or "calibrated")
+
+    return {
+        "shuttle_speed_kmh": speed_kmh,
+        "attack_angle_deg": round(attack_angle_deg, 1),
+        "launch_speed_px_s": round(speed_px_s, 1),
+        "speed_source": src,
+    }

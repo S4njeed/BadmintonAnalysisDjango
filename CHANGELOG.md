@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.4.0] - 2026-12-24
+
+### Added
+- **Metric pixel-scale estimation (`court_world_3d_service.py`):** Added `CourtWorld3D.estimate_pixels_per_meter()` using local finite differences on the calibrated BWF court plane.
+- **Shuttle launch speed & attack angle (`shuttle_trajectory_service.py`, `badminton_pose_estimator.py`):** Added `compute_launch_metrics()` estimating `shuttle_speed_kmh` (capped at `480 km/h`, preferring `3D Court` scale with `body_scale_est` torso fallback), `attack_angle_deg` (`+deg` downward smash, `-deg` upward clear/lift), `launch_speed_px_s`, and `speed_source` inside `summary['shuttle_physics']`.
+- **AI coaching & UI surfacing (`ollama_feedback_service.py`, `analysis_detail.html`):** Added `diagnoses['shuttle_launch']` (including `flat_smash_angle` cue for smashes `< 5.0°`) and displayed Launch Speed (with `3D Court` / `Est.` badge) and Attack Angle in the Tracking & Physics Summary card and KPI tile.
+- **Tests:** Added `ShuttleLaunchMetricsTests` in `test_upgrades.py` and launch-diagnosis test in `test_qwen_feedback.py`.
+
+---
+
 ## [2.3.0] - 2026-12-24
 
 ### Added
@@ -239,7 +249,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.0...v2.1.1
