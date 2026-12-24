@@ -1,460 +1,215 @@
 {% extends 'analyzer/base.html' %}
-{% load analyzer_filters %}
 
 {% block title %}Analysis #{{ analysis.id }} - Smart Badminton Coach{% endblock %}
 
 {% block extra_css %}
-<!-- Video.js CSS -->
-<link href="https://vjs.zencdn.net/8.13.0/video-js.css" rel="stylesheet">
+<!-- Plyr.js CSS (jsDelivr avoids stale cdn.plyr.io opaque cache collision) -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/plyr@3.7.8/dist/plyr.css" integrity="sha384-FDFJN4eDoTbFzL8KHLAOmtAicPaFc44D0JrdAwgO91ZDgGmAHrcpMWLCwTxBSVI7" crossorigin="anonymous" referrerpolicy="no-referrer">
 <style>
-    /* Custom animations and transitions */
-    .card {
-        transition: all 0.3s ease;
-    }
-    
-    .card:hover {
-        box-shadow: 0 8px 25px rgba(0, 0, 0, 0.15);
-        transform: translateY(-2px);
-    }
-    
-    .key-frame-img {
-        width: 100%;
-        height: 200px;
-        object-fit: cover;
-        border-radius: 0.375rem;
-        transition: all 0.3s ease;
-        cursor: pointer;
-    }
-    
-    .key-frame-img:hover {
-        transform: scale(1.05);
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.2);
-    }
-    
-    .key-frame-container {
-        position: relative;
-        overflow: hidden;
-        border-radius: 0.375rem;
-    }
-    
-    .key-frame-overlay {
-        position: absolute;
-        top: 0;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        background: linear-gradient(45deg, rgba(68, 101, 95, 0.8), rgba(68, 101, 95, 0.6));
-        opacity: 0;
-        transition: all 0.3s ease;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: white;
-        font-weight: bold;
-    }
-    
-    .key-frame-container:hover .key-frame-overlay {
-        opacity: 1;
-    }
-    
-    /* Video.js custom styling */
-    .video-js {
-        border-radius: 0.375rem;
-        overflow: hidden;
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1);
-    }
-    
-    .video-js .vjs-big-play-button {
-        background: rgba(68, 101, 95, 0.8);
-        border: none;
-        border-radius: 50%;
-        width: 80px;
-        height: 80px;
-        line-height: 80px;
-        font-size: 24px;
-        transition: all 0.3s ease;
-    }
-    
-    .video-js .vjs-big-play-button:hover {
-        background: #44655F;
-        transform: scale(1.1);
-    }
-    
-    .video-js .vjs-control-bar {
-        background: linear-gradient(to top, rgba(0, 0, 0, 0.8), transparent);
-        backdrop-filter: blur(10px);
-    }
-    
-    .video-js .vjs-play-control:hover,
-    .video-js .vjs-volume-menu-button:hover,
-    .video-js .vjs-fullscreen-control:hover {
-        color: #44655F;
-    }
-    
-    .video-js .vjs-progress-control .vjs-progress-holder {
-        background: rgba(255, 255, 255, 0.2);
-    }
-    
-    .video-js .vjs-progress-control .vjs-play-progress {
-        background: #44655F;
-    }
-    
-    .video-js .vjs-progress-control .vjs-load-progress {
-        background: rgba(68, 101, 95, 0.3);
-    }
-    
-    /* Custom video controls styling */
-    .video-controls .btn-group .btn {
-        border-radius: 0;
-        border-width: 1px;
-    }
-    
-    .video-controls .btn-group .btn:first-child {
-        border-top-left-radius: 0.25rem;
-        border-bottom-left-radius: 0.25rem;
-    }
-    
-    .video-controls .btn-group .btn:last-child {
-        border-top-right-radius: 0.25rem;
-        border-bottom-right-radius: 0.25rem;
-    }
-    
-    .video-controls .card {
-        border: none;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-    }
-    
-    .video-controls .card-title {
-        font-size: 0.875rem;
-        color: #6c757d;
-    }
-    
-    /* Loop button states */
-    .loop-active {
-        background-color: #44655F !important;
-        border-color: #44655F !important;
-        color: white !important;
-    }
-    
-    /* Animated progress bars */
-    .progress-bar {
-        transition: width 0.3s ease;
-    }
-    
-    .progress-bar-animated {
-        animation: progress-bar-stripes 1s linear infinite;
-    }
-    
-    @keyframes progress-bar-stripes {
-        0% {
-            background-position: 1rem 0;
-        }
-        100% {
-            background-position: 0 0;
-        }
-    }
-    
-    /* Button animations */
-    .btn {
-        transition: all 0.3s ease;
-    }
-    
-    .btn:hover {
-        transform: translateY(-1px);
-        box-shadow: 0 4px 8px rgba(0, 0, 0, 0.2);
-    }
-    
-    /* Table hover effects */
-    .table-hover tbody tr:hover {
-        background-color: rgba(68, 101, 95, 0.1);
-        transform: scale(1.01);
-        transition: all 0.2s ease;
-    }
-    
-    /* Fade in animations */
-    .fade-in {
-        animation: fadeIn 0.5s ease-in;
-    }
-    
-    @keyframes fadeIn {
-        from { opacity: 0; transform: translateY(20px); }
-        to { opacity: 1; transform: translateY(0); }
-    }
-    
-    /* Loading spinner */
-    .spinner {
-        width: 40px;
-        height: 40px;
-        border: 4px solid #f3f3f3;
-        border-top: 4px solid #44655F;
-        border-radius: 50%;
-        animation: spin 1s linear infinite;
-        margin: 0 auto;
-    }
-    
-    @keyframes spin {
-        0% { transform: rotate(0deg); }
-        100% { transform: rotate(360deg); }
-    }
-    
-    /* Pulse animation for important elements */
-    .pulse {
-        animation: pulse 2s infinite;
-    }
-    
-    @keyframes pulse {
-        0% { transform: scale(1); }
-        50% { transform: scale(1.05); }
-        100% { transform: scale(1); }
-    }
-    
-    /* Modal overlay for full-screen image viewing */
-    .image-modal {
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        background: rgba(0, 0, 0, 0.9);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        z-index: 10000;
-        opacity: 0;
-        visibility: hidden;
-        transition: all 0.3s ease;
-    }
-    
-    .image-modal.active {
-        opacity: 1;
-        visibility: visible;
-    }
-    
-    .image-modal img {
-        max-width: 90%;
-        max-height: 90%;
-        border-radius: 0.375rem;
-        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
-    }
-    
-    .image-modal-close {
-        position: absolute;
-        top: 20px;
-        right: 30px;
-        color: white;
-        font-size: 40px;
-        cursor: pointer;
-        transition: color 0.3s ease;
-    }
-    
-    .image-modal-close:hover {
-        color: #44655F;
-    }
-    
-    /* Header background for better readability */
-    .analysis-header {
-        background: rgba(252, 255, 240, 0.2);
+    .plyr {
         border-radius: 0.5rem;
-        padding: 1.5rem;
-        margin-bottom: 1.5rem;
-        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
-        backdrop-filter: blur(10px);
-        border: 1px solid rgba(255, 255, 255, 0.1);
+        overflow: hidden;
+        box-shadow: 0 6px 16px rgba(15, 23, 42, 0.25);
     }
-    
-    .analysis-header h1 {
-        margin-bottom: 1rem;
-        color: #ffffff;
+
+    .plyr--full-ui input[type=range] {
+        color: #0d6efd;
     }
-    
-    .analysis-header .text-muted {
-        color: #c0c0c0 !important;
+
+    .plyr__control--overlaid {
+        background: rgba(13, 110, 253, 0.85);
     }
-    
-    /* Bootstrap class overrides for custom color */
-    .bg-success {
-        background-color: #44655F !important;
+
+    .plyr--video .plyr__control:hover {
+        background: #0d6efd;
     }
-    
-    .btn-success {
-        background-color: #44655F !important;
-        border-color: #44655F !important;
+
+    /* Compact balanced dashboard polish */
+    .dashboard-card {
+        border: 1px solid rgba(68, 101, 95, 0.35);
+        border-radius: 0.65rem;
+        background-color: #FCFFEF;
+        color: #1e293b;
+        box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
     }
-    
-    .btn-success:hover {
-        background-color: #3a5953 !important;
-        border-color: #3a5953 !important;
+
+    .dashboard-card:hover {
+        transform: none !important;
+        box-shadow: 0 6px 16px rgba(15, 23, 42, 0.16);
     }
-    
-    .btn-success:active, .btn-success.active {
-        background-color: #325049 !important;
-        border-color: #325049 !important;
+
+    .analysis-header-banner {
+        background: rgba(15, 23, 42, 0.78);
+        border: 1px solid rgba(252, 255, 239, 0.18);
+        border-radius: 0.65rem;
+        padding: 0.9rem 1.25rem;
+        color: #FCFFEF;
+        backdrop-filter: blur(4px);
     }
-    
-    .progress-bar.bg-success {
-        background-color: #44655F !important;
+
+    .kpi-tile {
+        background: #FCFFEF;
+        border: 1px solid rgba(68, 101, 95, 0.35);
+        border-left: 4px solid #44655F;
+        border-radius: 0.55rem;
+        padding: 0.75rem 0.95rem;
+        color: #1e293b;
+        height: 100%;
     }
-    
-    .card-header.bg-success {
-        background-color: #44655F !important;
+
+    .kpi-tile .kpi-label {
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #64748b;
     }
-    
-    .badge.bg-success {
-        background-color: #44655F !important;
+
+    .kpi-tile .kpi-value {
+        font-size: 1.2rem;
+        font-weight: 700;
+        color: #0f172a;
+        line-height: 1.25;
     }
-    
-    .text-success {
-        color: #44655F !important;
+
+    .keyframe-thumb {
+        cursor: pointer;
+        border-radius: 0.45rem;
+        border: 1px solid #cbd5e1;
+        background: #ffffff;
+        padding: 0.45rem;
+        transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
-    
-    .border-success {
-        border-color: #44655F !important;
+
+    .keyframe-thumb:hover {
+        border-color: #44655F;
+        box-shadow: 0 3px 10px rgba(68, 101, 95, 0.22);
     }
-    
-    .btn-outline-success {
-        color: #44655F !important;
-        border-color: #44655F !important;
+
+    .keyframe-thumb img {
+        width: 100%;
+        height: 118px;
+        object-fit: cover;
+        border-radius: 0.3rem;
     }
-    
-    .btn-outline-success:hover {
-        background-color: #44655F !important;
-        border-color: #44655F !important;
+
+    .footwork-mini-tile {
+        background: #f4f7ec;
+        border: 1px solid #dce5d1;
+        border-radius: 0.45rem;
+        padding: 0.5rem 0.65rem;
     }
-    
-    .alert-success {
-        background-color: rgba(68, 101, 95, 0.1) !important;
-        border-color: #44655F !important;
-        color: #44655F !important;
+
+    .footwork-mini-tile .fw-label {
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: #64748b;
+        font-weight: 700;
     }
-    
-    .btn-primary {
-        background-color: #44655F !important;
-        border-color: #44655F !important;
+
+    .footwork-mini-tile .fw-val {
+        font-size: 0.98rem;
+        font-weight: 700;
+        color: #0f172a;
     }
-    
-    .btn-primary:hover {
-        background-color: #3a5953 !important;
-        border-color: #3a5953 !important;
+
+    /* Structured AI Coaching Report */
+    .coach-overall-callout {
+        background: linear-gradient(135deg, #eef6f3 0%, #f8fafc 100%);
+        border-left: 4px solid #0f766e;
+        border-radius: 0.5rem;
+        padding: 0.9rem 1.1rem;
+        color: #0f172a;
     }
-    
-    .btn-primary:active, .btn-primary.active {
-        background-color: #325049 !important;
-        border-color: #325049 !important;
+
+    .coach-phase-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-top: 4px solid #44655F;
+        border-radius: 0.5rem;
+        padding: 0.85rem 1rem;
+        height: 100%;
+        color: #1e293b;
     }
-    
-    .btn-outline-primary {
-        color: #44655F !important;
-        border-color: #44655F !important;
+
+    .coach-phase-card.phase-pre_hit { border-top-color: #16a34a; }
+    .coach-phase-card.phase-hit { border-top-color: #dc2626; }
+    .coach-phase-card.phase-follow_through { border-top-color: #0284c7; }
+
+    .coach-adj-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.7rem;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 0.45rem;
+        padding: 0.65rem 0.85rem;
+        color: #1e293b;
     }
-    
-    .btn-outline-primary:hover {
-        background-color: #44655F !important;
-        border-color: #44655F !important;
+
+    .coach-adj-num {
+        flex-shrink: 0;
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        background: #44655F;
+        color: #FCFFEF;
+        font-size: 0.78rem;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin-top: 1px;
     }
-    
-    .card-header.bg-primary {
-        background-color: #44655F !important;
-    }
-    
-    .badge.bg-primary {
-        background-color: #44655F !important;
-    }
-    
-    .text-primary {
-        color: #44655F !important;
-    }
-    
-    .border-primary {
-        border-color: #44655F !important;
-    }
-    
-    /* Fix for outline buttons to maintain proper styling */
-    .btn-outline-success:not(:hover):not(:focus):not(:active) {
-        background-color: transparent !important;
-        color: #44655F !important;
-    }
-    
-    .btn-outline-primary:not(:hover):not(:focus):not(:active) {
-        background-color: transparent !important;
-        color: #44655F !important;
-    }
-    
-    /* Prevent navbar from being affected by color overrides */
-    .navbar .navbar-brand,
-    .navbar .nav-link {
-        color: rgba(255, 255, 255, 0.9) !important;
-    }
-    
-    .navbar .nav-link:hover {
-        color: white !important;
+
+    .coach-drill-box {
+        background: #0f172a;
+        color: #f8fafc;
+        border-left: 4px solid #22c55e;
+        border-radius: 0.5rem;
+        padding: 0.9rem 1.05rem;
     }
 </style>
 {% endblock %}
 
 {% block content %}
-<div class="analysis-header fade-in">
-    <h1 class="h2 mb-3">
-        <i class="fas fa-chart-line me-2"></i>
-        {{ analysis.title|default:"Analysis" }} #{{ analysis.id }}
-        {% if analysis.is_analyzed %}
-            <span class="badge bg-success ms-2">
-                <i class="fas fa-check-circle me-1"></i>Complete
-            </span>
-        {% elif is_running %}
-            <span class="badge bg-warning ms-2 pulse">
-                <i class="fas fa-spinner fa-spin me-1"></i>Processing
-            </span>
-        {% else %}
-            <span class="badge bg-secondary ms-2">
-                <i class="fas fa-clock me-1"></i>Pending
-            </span>
-        {% endif %}
-    </h1>
-    <div class="row">
-        <div class="col-md-8">
-            <p class="text-muted mb-0">
-                <i class="far fa-calendar-alt me-2"></i>
-                {{ analysis.created_at|date:"F d, Y, g:i a" }}
-                <span class="ms-3">
-                    <i class="fas fa-crosshairs me-2"></i>
-                    Shot Type: <span class="badge bg-success">{{ analysis.get_shot_type_display }}</span>
-                </span>
-            </p>
-        </div>
-        <div class="col-md-4 text-end">
-            {% if analysis.is_analyzed %}
-                {% if analysis.pre_hit_frame or analysis.hit_frame or analysis.follow_through_frame %}
-                    <button class="btn btn-sm btn-outline-primary" onclick="downloadImages()">
-                        <i class="fas fa-images me-1"></i>Download Images
-                    </button>
-                {% endif %}
+<div class="analysis-header-banner mb-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div>
+        <h1 class="h3 mb-1 text-white">
+            <i class="fas fa-chart-line me-2 text-info"></i>
+            {{ analysis.title|default:"Analysis" }} #{{ analysis.id }}
+        </h1>
+        <div class="small" style="color: rgba(252, 255, 239, 0.82);">
+            <i class="far fa-calendar-alt me-1"></i>{{ analysis.created_at|date:"F d, Y, g:i a" }}
+            <span class="mx-2">|</span>
+            <i class="fas fa-crosshairs me-1"></i>Shot Type: <strong>{{ analysis.get_shot_type_display }}</strong>
+            {% if analysis.analysis_summary.pose_backend %}
+                <span class="mx-2">|</span>
+                <span class="badge bg-success">{{ analysis.analysis_summary.pose_backend }}</span>
             {% endif %}
         </div>
     </div>
+    {% if analysis.output_video %}
+    <a href="{% url 'analyzer:download_analysis' analysis.id %}" class="btn btn-sm btn-outline-light">
+        <i class="fas fa-download me-1"></i>Download Video
+    </a>
+    {% endif %}
 </div>
 
-<!-- Image Modal -->
-<div class="image-modal" id="imageModal">
-    <span class="image-modal-close" onclick="closeImageModal()">&times;</span>
-    <img id="modalImage" src="" alt="Full Size View">
-</div>
-
-<div id="analysisProgress" class="card mb-4 fade-in" {% if not is_running %}style="display: none;"{% endif %}>
-    <div class="card-header bg-success text-white">
-        <h3 class="h5 mb-0">
-            <i class="fas fa-cog fa-spin me-2"></i>Analysis in Progress
-        </h3>
+<div id="analysisProgress" class="card mb-4" {% if not is_running %}style="display: none;"{% endif %}>
+    <div class="card-header bg-primary text-white">
+        <h3 class="h5 mb-0">Analysis in Progress</h3>
     </div>
     <div class="card-body">
-        <div class="progress mb-3" style="height: 25px;">
-            <div class="progress-bar progress-bar-striped progress-bar-animated bg-success"
+        <div class="progress mb-3">
+            <div class="progress-bar progress-bar-striped progress-bar-animated"
                  role="progressbar" style="width: 0%">
-                <span class="fw-bold">0%</span>
+                0%
             </div>
         </div>
         <div id="statusMessage" class="text-center mb-3">
-            <div class="spinner mb-2"></div>
-            <p class="mb-0">Initializing analysis...</p>
+            Initializing analysis...
         </div>
         <div class="text-center">
             <button id="stopAnalysisBtn" class="btn btn-danger">
@@ -470,789 +225,619 @@
             <div class="card h-100">
                 <div class="card-body text-center py-5">
                     <h3 class="h5 mb-3">Analysis Not Started</h3>
-                    <p class="mb-4">This video has not been analyzed yet.</p>
-                    <button id="startAnalysisBtn" class="btn btn-success">
+                    <p class="mb-3">This video has not been analyzed yet.</p>
+                    <div class="mx-auto text-start border rounded p-3 bg-light mb-4" style="max-width: 540px;">
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" id="enable3dCourtToggle" {% if analysis.enable_3d_court_world %}checked{% endif %}>
+                            <label class="form-check-label fw-semibold" for="enable3dCourtToggle">
+                                Enable 3D Court World Positioning (White Court Lines)
+                            </label>
+                        </div>
+                        <p class="small text-muted mb-2">
+                            Optional: uses initial frames and white court lines to build a metric 3D court scene and map your exact court coordinates. Leave off for faster shot-only analysis.
+                        </p>
+                        <div id="startCourtRegionGroup" {% if not analysis.enable_3d_court_world %}style="display: none;"{% endif %}>
+                            <label for="startCourtRegionSelect" class="form-label small fw-semibold mb-1">Visible Court Region</label>
+                            <select id="startCourtRegionSelect" class="form-select form-select-sm">
+                                <option value="full" {% if analysis.court_region == 'full' %}selected{% endif %}>Full Court (6.10m x 13.40m)</option>
+                                <option value="half" {% if analysis.court_region == 'half' %}selected{% endif %}>Half Court (6.10m x 6.70m)</option>
+                                <option value="left_rear_to_net" {% if analysis.court_region == 'left_rear_to_net' %}selected{% endif %}>Partial Side: Left Rear Corner to Net</option>
+                                <option value="right_rear_to_net" {% if analysis.court_region == 'right_rear_to_net' %}selected{% endif %}>Partial Side: Right Rear Corner to Net</option>
+                                <option value="singles_full" {% if analysis.court_region == 'singles_full' %}selected{% endif %}>Singles Full (5.18m x 13.40m)</option>
+                                <option value="singles_half" {% if analysis.court_region == 'singles_half' %}selected{% endif %}>Singles Half (5.18m x 6.70m)</option>
+                                <option value="doubles_front" {% if analysis.court_region == 'doubles_front' %}selected{% endif %}>Front Service Area (6.10m x 1.98m)</option>
+                                <option value="service_box" {% if analysis.court_region == 'service_box' %}selected{% endif %}>Single Service Box (3.05m x 3.96m)</option>
+                            </select>
+                        </div>
+                    </div>
+                    <button id="startAnalysisBtn" class="btn btn-primary">
                         <i class="fas fa-play me-2"></i>Start Analysis
                     </button>
                 </div>
             </div>
         </div>
     {% elif analysis.is_analyzed %}
-        <div class="col-md-8">
-            <div class="card mb-4 fade-in">
-                <div class="card-header bg-primary text-white">
-                    <h3 class="h5 mb-0">
-                        <i class="fas fa-images me-2"></i>Key Frames
-                    </h3>
+        {% if analysis.analysis_summary and analysis.analysis_summary.status == 'complete' %}
+        <!-- Compact Top KPI Strip -->
+        <div class="col-12 mb-3">
+            <div class="row g-2">
+                <div class="col-6 col-lg-3">
+                    <div class="kpi-tile">
+                        <div class="kpi-label">Shot &amp; Pose Engine</div>
+                        <div class="kpi-value">{{ analysis.get_shot_type_display }}</div>
+                        <div class="small text-muted">{{ analysis.analysis_summary.pose_backend|default:"InstantHMR v1.1 + RF-DETR" }}</div>
+                    </div>
                 </div>
-                <div class="card-body">
-                    <div class="row">
-                        <div class="col-md-4">
-                            <div class="key-frame-container text-center mb-3">
-                                <h4 class="h6 mb-2">
-                                    <i class="fas fa-arrow-left me-1"></i>Pre-Hit Form
-                                </h4>
-                                {% if analysis.pre_hit_frame %}
-                                    <div class="position-relative" onclick="openImageModal('{{ analysis.pre_hit_frame.url }}', 'Pre-hit Form')" style="cursor: pointer;">
-                                        <img src="{{ analysis.pre_hit_frame.url }}" 
-                                             alt="Pre-hit Form" 
-                                             class="key-frame-img">
-                                        <div class="key-frame-overlay">
-                                            <i class="fas fa-search-plus fa-2x"></i>
-                                        </div>
-                                    </div>
-                                {% else %}
-                                    <div class="key-frame-img d-flex align-items-center justify-content-center bg-light">
-                                        <div class="text-center">
-                                            <i class="fas fa-image fa-2x text-muted mb-2"></i>
-                                            <p class="text-muted mb-0">No frame detected</p>
-                                        </div>
-                                    </div>
-                                {% endif %}
-                            </div>
+                <div class="col-6 col-lg-3">
+                    <div class="kpi-tile" style="border-left-color: #0284c7;">
+                        <div class="kpi-label">Total Shot Duration</div>
+                        <div class="kpi-value">
+                            {% if total_shot_duration is not None %}{{ total_shot_duration|floatformat:3 }}s{% else %}N/A{% endif %}
                         </div>
-                        <div class="col-md-4">
-                            <div class="key-frame-container text-center mb-3">
-                                <h4 class="h6 mb-2">
-                                    <i class="fas fa-bullseye me-1"></i>Hit Moment
-                                </h4>
-                                {% if analysis.hit_frame %}
-                                    <div class="position-relative" onclick="openImageModal('{{ analysis.hit_frame.url }}', 'Hit Moment')" style="cursor: pointer;">
-                                        <img src="{{ analysis.hit_frame.url }}" 
-                                             alt="Hit Moment" 
-                                             class="key-frame-img">
-                                        <div class="key-frame-overlay">
-                                            <i class="fas fa-search-plus fa-2x"></i>
-                                        </div>
-                                    </div>
-                                {% else %}
-                                    <div class="key-frame-img d-flex align-items-center justify-content-center bg-light">
-                                        <div class="text-center">
-                                            <i class="fas fa-image fa-2x text-muted mb-2"></i>
-                                            <p class="text-muted mb-0">No frame detected</p>
-                                        </div>
-                                    </div>
-                                {% endif %}
-                            </div>
+                        <div class="small text-muted">
+                            Prep {{ analysis.analysis_summary.timing.preparation_time|floatformat:3 }}s · Follow {{ analysis.analysis_summary.timing.follow_through_time|floatformat:3 }}s
                         </div>
-                        <div class="col-md-4">
-                            <div class="key-frame-container text-center mb-3">
-                                <h4 class="h6 mb-2">
-                                    <i class="fas fa-arrow-right me-1"></i>Follow-Through
-                                </h4>
-                                {% if analysis.follow_through_frame %}
-                                    <div class="position-relative" onclick="openImageModal('{{ analysis.follow_through_frame.url }}', 'Follow-Through')" style="cursor: pointer;">
-                                        <img src="{{ analysis.follow_through_frame.url }}" 
-                                             alt="Follow-Through" 
-                                             class="key-frame-img">
-                                        <div class="key-frame-overlay">
-                                            <i class="fas fa-search-plus fa-2x"></i>
-                                        </div>
-                                    </div>
-                                {% else %}
-                                    <div class="key-frame-img d-flex align-items-center justify-content-center bg-light">
-                                        <div class="text-center">
-                                            <i class="fas fa-image fa-2x text-muted mb-2"></i>
-                                            <p class="text-muted mb-0">No frame detected</p>
-                                        </div>
-                                    </div>
-                                {% endif %}
-                            </div>
+                    </div>
+                </div>
+                <div class="col-6 col-lg-3">
+                    <div class="kpi-tile" style="border-left-color: #d97706;">
+                        <div class="kpi-label">Hit Elbow Extension</div>
+                        <div class="kpi-value">
+                            {{ analysis.analysis_summary.angles.hit|default_if_none:"N/A"|floatformat:1 }}°
+                            {% with hdiff=analysis.analysis_summary.angle_differences.hit %}
+                            {% if hdiff is not None %}
+                                <span class="badge {% if hdiff > 12 or hdiff < -12 %}bg-warning text-dark{% else %}bg-success{% endif %} fs-6 ms-1">
+                                    {% if hdiff > 0 %}+{% endif %}{{ hdiff|floatformat:1 }}°
+                                </span>
+                            {% endif %}
+                            {% endwith %}
                         </div>
+                        <div class="small text-muted">Target {{ analysis.analysis_summary.ideal_angles.hit|default_if_none:"N/A"|floatformat:0 }}° at contact</div>
+                    </div>
+                </div>
+                <div class="col-6 col-lg-3">
+                    <div class="kpi-tile" style="border-left-color: #16a34a;">
+                        <div class="kpi-label">{% if hit_footwork %}3D Footwork Base{% else %}Shuttle Tracking{% endif %}</div>
+                        {% if hit_footwork %}
+                        <div class="kpi-value">{{ hit_footwork.stance_width_m|default_if_none:"N/A" }}m stance</div>
+                        <div class="small text-muted">Contact above head: {{ hit_footwork.contact_above_head_m|default_if_none:"N/A" }}m</div>
+                        {% else %}
+                        <div class="kpi-value">{{ analysis.analysis_summary.shuttle_physics.smoothed_detections|default:"0" }} pts</div>
+                        <div class="small text-muted">FPS: {{ analysis.analysis_summary.video_fps|floatformat:0 }}</div>
+                        {% endif %}
                     </div>
                 </div>
             </div>
-
-            {% if analysis.output_video %}
-                <div class="card mb-4 fade-in">
-                    <div class="card-header bg-primary text-white">
-                        <h3 class="h5 mb-0">
-                            <i class="fas fa-video me-2"></i>Analyzed Video
-                        </h3>
-                    </div>
-                    <div class="card-body">
-                        <div class="mb-3">
-                            <!-- Video.js Player -->
-                            <video id="analysis-video" 
-                                   class="video-js vjs-default-skin" 
-                                   controls 
-                                   preload="auto" 
-                                   width="100%" 
-                                   height="400"
-                                   {% if analysis.pre_hit_frame %}poster="{{ analysis.pre_hit_frame.url }}"{% endif %}
-                                   data-setup='{"responsive": true, "fluid": true}'>
-                                <source src="{{ analysis.output_video.url }}" type="video/mp4">
-                                <p class="vjs-no-js">
-                                    To view this video please enable JavaScript, and consider upgrading to a web browser that
-                                    <a href="https://videojs.com/html5-video-support/" target="_blank">supports HTML5 video</a>.
-                                </p>
-                            </video>
-                            
-                            <!-- Custom Video Controls -->
-                            <div class="video-controls mt-3">
-                                <div class="row">
-                                    <div class="col-md-9">
-                                        <div class="card bg-light">
-                                            <div class="card-body p-2">
-                                                <h6 class="card-title mb-2">
-                                                    <i class="fas fa-tachometer-alt me-1"></i>Playback Speed
-                                                </h6>
-                                                <div class="btn-group w-100" role="group">
-                                                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="setPlaybackSpeed(0.125)">0.125x</button>
-                                                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="setPlaybackSpeed(0.25)">0.25x</button>
-                                                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="setPlaybackSpeed(0.5)">0.5x</button>
-                                                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="setPlaybackSpeed(0.75)">0.75x</button>
-                                                    <button type="button" class="btn btn-sm btn-primary" onclick="setPlaybackSpeed(1)" id="speed-1">1x</button>
-                                                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="setPlaybackSpeed(1.5)">1.5x</button>
-                                                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="setPlaybackSpeed(2)">2x</button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div class="col-md-3">
-                                        <div class="card bg-light">
-                                            <div class="card-body p-2">
-                                                <h6 class="card-title mb-2">
-                                                    <i class="fas fa-sync-alt me-1"></i>Loop Control
-                                                </h6>
-                                                <div class="d-grid">
-                                                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="toggleLoop()" id="loop-btn">
-                                                        <i class="fas fa-sync-alt me-1"></i>Loop: OFF
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="row mb-3">
-                            <div class="col-md-6">
-                                <div class="d-grid">
-                                    <button class="btn btn-outline-primary" onclick="downloadVideo()">
-                                        <i class="fas fa-download me-2"></i>Download Video
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="col-md-6">
-                                <div class="d-grid">
-                                    <button class="btn btn-outline-primary" onclick="shareVideo()">
-                                        <i class="fas fa-share-alt me-2"></i>Share Analysis
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                
-                <!-- Configuration moved under video -->
-                <div class="card mb-4 fade-in">
-                    <div class="card-header bg-secondary text-white">
-                        <h3 class="h5 mb-0">
-                            <i class="fas fa-cog me-2"></i>Processing Configuration
-                        </h3>
-                    </div>
-                    <div class="card-body">
-                        <div class="row">
-                            <div class="col-6">
-                                <div class="text-center">
-                                    <i class="fas fa-step-forward fa-2x text-primary mb-2"></i>
-                                    <h6 class="mb-1">Frame Skip</h6>
-                                    <span class="badge bg-primary">{{ analysis.process_interval }}</span>
-                                    <small class="d-block text-muted mt-1">Every {{ analysis.process_interval }} frame</small>
-                                </div>
-                            </div>
-                            <div class="col-6">
-                                <div class="text-center">
-                                    <i class="fas fa-film fa-2x text-success mb-2"></i>
-                                    <h6 class="mb-1">Source FPS</h6>
-                                    <span class="badge bg-success">{{ analysis.source_fps|default:"Auto" }}</span>
-                                    <small class="d-block text-muted mt-1">{% if analysis.source_fps %}{{ analysis.source_fps }} fps{% else %}Auto-detected{% endif %}</small>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            {% endif %}
         </div>
+        {% elif analysis.analysis_summary %}
+        <div class="col-12 mb-3">
+            <div class="alert alert-warning mb-0">
+                <h4 class="alert-heading h6">Incomplete Analysis</h4>
+                <p class="mb-0">{{ analysis.analysis_summary.message }}</p>
+            </div>
+        </div>
+        {% endif %}
 
-        <div class="col-md-4">
-            {% if analysis.analysis_summary %}
-                <div class="card mb-4 fade-in">
-                    <div class="card-header bg-primary text-white">
-                        <h3 class="h5 mb-0">
-                            <i class="fas fa-chart-bar me-2"></i>Analysis Summary
-                        </h3>
+        <!-- Balanced 2-Column Workspace: Video + Keyframes (Left) | Metrics + 3D Footwork (Right) -->
+        <div class="col-lg-7">
+            {% if analysis.output_video %}
+                <div class="card dashboard-card mb-3">
+                    <div class="card-header d-flex justify-content-between align-items-center py-2">
+                        <h3 class="h6 mb-0"><i class="fas fa-video me-2"></i>Analyzed Video</h3>
+                        <span class="badge bg-dark font-monospace">{{ analysis.analysis_summary.video_fps|default:analysis.source_fps|default:'30'|floatformat:0 }} FPS</span>
                     </div>
-                    <div class="card-body">
-                        {% if analysis.analysis_summary.status == 'complete' %}
-                            <div class="mb-3">
-                                <h4 class="h6">
-                                    <i class="fas fa-crosshairs me-1"></i>Shot Type
-                                </h4>
-                                <span class="badge bg-primary fs-6">{{ analysis.get_shot_type_display }}</span>
+                    <div class="card-body p-3">
+                        <div class="video-overlay-stage position-relative mb-2" style="overflow: hidden; border-radius: 0.5rem;">
+                            <video id="analyzedVideo" class="plyr-video" style="width: 100%; max-width: 100%; height: auto; display: block;" preload="auto" playsinline controls data-fps="{{ analysis.analysis_summary.video_fps|default:analysis.source_fps|default:'30' }}" {% if analysis.pre_hit_frame %}data-poster="{{ analysis.pre_hit_frame.url }}"{% endif %}>
+                                <source src="{{ analysis.output_video.url }}" type="video/mp4">
+                            </video>
+                        </div>
+                        <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 p-2 rounded bg-light border">
+                            <div class="btn-group btn-group-sm" role="group" aria-label="Frame stepping controls">
+                                <button type="button" class="btn btn-outline-secondary frame-step-btn" data-step="-5" title="Back 5 frames (Shift+,)">-5f</button>
+                                <button type="button" class="btn btn-outline-primary frame-step-btn" data-step="-1" title="Previous frame (,)">&lt; -1f</button>
+                                <button type="button" class="btn btn-outline-primary frame-step-btn" data-step="1" title="Next frame (.)">+1f &gt;</button>
+                                <button type="button" class="btn btn-outline-secondary frame-step-btn" data-step="5" title="Forward 5 frames (Shift+.)">+5f</button>
                             </div>
-                            
-                            <div class="mb-3">
-                                <h4 class="h6">
-                                    <i class="fas fa-stopwatch me-1"></i>Timing Analysis
-                                </h4>
-                                <div class="table-responsive">
-                                    <table class="table table-sm table-hover">
-                                        <tbody>
-                                            <tr>
-                                                <td>
-                                                    <i class="fas fa-clock text-primary me-1"></i>
-                                                    Preparation Time:
-                                                </td>
-                                                <td class="fw-bold">{{ analysis.analysis_summary.timing.preparation_time|floatformat:3 }}s</td>
-                                            </tr>
-                                            <tr>
-                                                <td>
-                                                    <i class="fas fa-clock text-success me-1"></i>
-                                                    Follow Through Time:
-                                                </td>
-                                                <td class="fw-bold">{{ analysis.analysis_summary.timing.follow_through_time|floatformat:3 }}s</td>
-                                            </tr>
-                                            <tr class="table-primary">
-                                                <td>
-                                                    <i class="fas fa-clock text-info me-1"></i>
-                                                    Total Shot Duration:
-                                                </td>
-                                                <td class="fw-bold">
-                                                    {{ analysis.analysis_summary.timing.preparation_time|add_floats:analysis.analysis_summary.timing.follow_through_time|floatformat:3 }}s
-                                                </td>
-                                            </tr>
-                                        </tbody>
-                                    </table>
-                                </div>
+                            <div class="d-flex align-items-center gap-2">
+                                <label for="frameStepFps" class="small text-muted mb-0">Step FPS:</label>
+                                <select id="frameStepFps" class="form-select form-select-sm w-auto">
+                                    <option value="auto">Auto ({{ analysis.analysis_summary.video_fps|default:analysis.source_fps|default:'30'|floatformat:0 }} fps)</option>
+                                    <option value="30">30 fps</option>
+                                    <option value="60">60 fps</option>
+                                    <option value="120">120 fps</option>
+                                    <option value="240">240 fps</option>
+                                </select>
+                                <span id="frameReadout" class="badge bg-dark font-monospace">Time: 0.000s | Frame: 0</span>
                             </div>
-                        {% else %}
-                            <div class="alert alert-warning">
-                                <h4 class="alert-heading h6">
-                                    <i class="fas fa-exclamation-triangle me-1"></i>
-                                    Incomplete Analysis
-                                </h4>
-                                <p class="mb-0">{{ analysis.analysis_summary.message }}</p>
+                        </div>
+                        {% if overlay_telemetry %}
+                        <div class="d-flex flex-wrap align-items-center gap-2 mt-2 px-2 py-1 rounded border bg-white">
+                            <span class="small fw-semibold text-muted me-1"><i class="fas fa-layer-group me-1"></i>Overlays:</span>
+                            <div class="form-check form-check-inline mb-0 small">
+                                <input class="form-check-input overlay-toggle" type="checkbox" id="toggleOverlaySkeleton" data-layer="skeleton" checked>
+                                <label class="form-check-label" for="toggleOverlaySkeleton">Skeleton</label>
                             </div>
+                            <div class="form-check form-check-inline mb-0 small">
+                                <input class="form-check-input overlay-toggle" type="checkbox" id="toggleOverlayShuttle" data-layer="shuttle" checked>
+                                <label class="form-check-label" for="toggleOverlayShuttle">Shuttle Trail</label>
+                            </div>
+                            <div class="form-check form-check-inline mb-0 small">
+                                <input class="form-check-input overlay-toggle" type="checkbox" id="toggleOverlayHud" data-layer="hud" checked>
+                                <label class="form-check-label" for="toggleOverlayHud">HUD</label>
+                            </div>
+                            {% if overlay_telemetry.court_lines %}
+                            <div class="form-check form-check-inline mb-0 small">
+                                <input class="form-check-input overlay-toggle" type="checkbox" id="toggleOverlayCourt" data-layer="court" checked>
+                                <label class="form-check-label" for="toggleOverlayCourt">Court</label>
+                            </div>
+                            {% endif %}
+                            <span class="badge bg-success-subtle text-success ms-auto">Client Canvas (Zero Re-encode)</span>
+                        </div>
                         {% endif %}
                     </div>
                 </div>
             {% endif %}
 
-            {% comment %} New Angle Analysis Section {% endcomment %}
-            {% if analysis.analysis_summary and analysis.analysis_summary.angles and analysis.analysis_summary.ideal_angles %}
-            <div class="card mb-4 fade-in">
-                <div class="card-header bg-info text-white">
-                    <h3 class="h5 mb-0">
-                        <i class="fas fa-ruler-combined me-2"></i>Angle Analysis
-                    </h3>
+            <!-- Compact Clickable Key Frames Strip -->
+            <div class="card dashboard-card mb-3">
+                <div class="card-header d-flex justify-content-between align-items-center py-2">
+                    <h3 class="h6 mb-0"><i class="fas fa-film me-2"></i>Shot Key Frames</h3>
+                    <small style="opacity: 0.85;">Click a frame to seek video</small>
                 </div>
-                <div class="card-body">
-                    <div class="table-responsive">
-                        <table class="table table-sm table-hover">
-                            <thead class="table-light">
-                                <tr>
-                                    <th>
-                                        <i class="fas fa-play-circle me-1"></i>Phase
-                                    </th>
-                                    <th>
-                                        <i class="fas fa-user me-1"></i>Your Angle
-                                    </th>
-                                    <th>
-                                        <i class="fas fa-bullseye me-1"></i>Ideal Angle
-                                    </th>
-                                    <th>
-                                        <i class="fas fa-balance-scale me-1"></i>Difference
-                                    </th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {# Pre-Hit Row - Use pre-calculated difference #}
-                                {% with diff=analysis.analysis_summary.angle_differences.pre_hit %}
-                                <tr class="{% if diff is not None and diff != 0 %}table-warning fw-bold{% endif %}">
-                                    <td class="fw-bold">
-                                        <i class="fas fa-arrow-left text-primary me-1"></i>
-                                        Pre-Hit
-                                    </td>
-                                    <td>{{ analysis.analysis_summary.angles.pre_hit|default_if_none:"N/A"|floatformat:1 }}°</td>
-                                    <td>{{ analysis.analysis_summary.ideal_angles.pre_hit|default_if_none:"N/A"|floatformat:1 }}°</td>
-                                    <td>
-                                        {% if diff is not None %}
-                                            <span class="badge {% if diff == 0 %}bg-success{% elif diff <= 5 and diff >= -5 %}bg-warning{% else %}bg-danger{% endif %}">
-                                                {{ diff|floatformat:1 }}°
-                                            </span>
-                                        {% else %}
-                                            N/A
-                                        {% endif %}
-                                    </td>
-                                </tr>
-                                {% endwith %}
-
-                                {# Hit Row - Use pre-calculated difference #}
-                                {% with diff=analysis.analysis_summary.angle_differences.hit %}
-                                <tr>
-                                    <td>
-                                        <i class="fas fa-bullseye text-success me-1"></i>
-                                        Hit
-                                    </td>
-                                    <td>{{ analysis.analysis_summary.angles.hit|default_if_none:"N/A"|floatformat:1 }}°</td>
-                                    <td>{{ analysis.analysis_summary.ideal_angles.hit|default_if_none:"N/A"|floatformat:1 }}°</td>
-                                    <td>
-                                        {% if diff is not None %}
-                                            <span class="badge {% if diff == 0 %}bg-success{% elif diff <= 5 and diff >= -5 %}bg-warning{% else %}bg-danger{% endif %}">
-                                                {{ diff|floatformat:1 }}°
-                                            </span>
-                                        {% else %}
-                                            N/A
-                                        {% endif %}
-                                    </td>
-                                </tr>
-                                {% endwith %}
-
-                                {# Follow-Through Row - Use pre-calculated difference #}
-                                {% with diff=analysis.analysis_summary.angle_differences.follow_through %}
-                                <tr>
-                                    <td>
-                                        <i class="fas fa-arrow-right text-info me-1"></i>
-                                        Follow-Through
-                                    </td>
-                                    <td>{{ analysis.analysis_summary.angles.follow_through|default_if_none:"N/A"|floatformat:1 }}°</td>
-                                    <td>{{ analysis.analysis_summary.ideal_angles.follow_through|default_if_none:"N/A"|floatformat:1 }}°</td>
-                                    <td>
-                                        {% if diff is not None %}
-                                            <span class="badge {% if diff == 0 %}bg-success{% elif diff <= 5 and diff >= -5 %}bg-warning{% else %}bg-danger{% endif %}">
-                                                {{ diff|floatformat:1 }}°
-                                            </span>
-                                        {% else %}
-                                            N/A
-                                        {% endif %}
-                                    </td>
-                                </tr>
-                                {% endwith %}
-                            </tbody>
-                        </table>
-                    </div>
-                    <div class="alert alert-info">
-                        <small class="text-muted">
-                            <i class="fas fa-info-circle me-1"></i>
-                            Angles represent key joint configurations. 
-                            <span class="badge bg-success">Perfect</span>
-                            <span class="badge bg-warning">Good (≤5°)</span>
-                            <span class="badge bg-danger">Needs Work (>5°)</span>
-                        </small>
+                <div class="card-body p-2">
+                    <div class="row g-2">
+                        <div class="col-4">
+                            <div class="keyframe-thumb text-center" data-seek-time="{{ analysis.analysis_summary.key_frames.pre_hit.timestamp|default:'' }}">
+                                {% if analysis.pre_hit_frame %}
+                                    <img src="{{ analysis.pre_hit_frame.url }}" alt="Pre-hit Form">
+                                {% else %}
+                                    <div class="d-flex align-items-center justify-content-center bg-light" style="height: 118px;">
+                                        <span class="small text-muted">No frame</span>
+                                    </div>
+                                {% endif %}
+                                <div class="d-flex justify-content-between align-items-center mt-1 px-1">
+                                    <span class="small fw-bold text-success">Pre-Hit</span>
+                                    {% if analysis.analysis_summary.key_frames.pre_hit.timestamp is not None %}
+                                    <span class="badge bg-secondary font-monospace">{{ analysis.analysis_summary.key_frames.pre_hit.timestamp|floatformat:2 }}s</span>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-4">
+                            <div class="keyframe-thumb text-center" data-seek-time="{{ analysis.analysis_summary.key_frames.hit.timestamp|default:'' }}">
+                                {% if analysis.hit_frame %}
+                                    <img src="{{ analysis.hit_frame.url }}" alt="Hit Moment">
+                                {% else %}
+                                    <div class="d-flex align-items-center justify-content-center bg-light" style="height: 118px;">
+                                        <span class="small text-muted">No frame</span>
+                                    </div>
+                                {% endif %}
+                                <div class="d-flex justify-content-between align-items-center mt-1 px-1">
+                                    <span class="small fw-bold text-danger">Hit Moment</span>
+                                    {% if analysis.analysis_summary.key_frames.hit.timestamp is not None %}
+                                    <span class="badge bg-secondary font-monospace">{{ analysis.analysis_summary.key_frames.hit.timestamp|floatformat:2 }}s</span>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="col-4">
+                            <div class="keyframe-thumb text-center" data-seek-time="{{ analysis.analysis_summary.key_frames.follow_through.timestamp|default:'' }}">
+                                {% if analysis.follow_through_frame %}
+                                    <img src="{{ analysis.follow_through_frame.url }}" alt="Follow-Through">
+                                {% else %}
+                                    <div class="d-flex align-items-center justify-content-center bg-light" style="height: 118px;">
+                                        <span class="small text-muted">No frame</span>
+                                    </div>
+                                {% endif %}
+                                <div class="d-flex justify-content-between align-items-center mt-1 px-1">
+                                    <span class="small fw-bold text-primary">Follow-Through</span>
+                                    {% if analysis.analysis_summary.key_frames.follow_through.timestamp is not None %}
+                                    <span class="badge bg-secondary font-monospace">{{ analysis.analysis_summary.key_frames.follow_through.timestamp|floatformat:2 }}s</span>
+                                    {% endif %}
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
-            {% endif %}
-            {% comment %} End New Angle Analysis Section {% endcomment %}
-
-            {% comment %} New AI Feedback Section {% endcomment %}
-            {% if analysis.analysis_summary and analysis.analysis_summary.ai_feedback %}
-            <div class="card mb-4 fade-in">
-                <div class="card-header bg-success text-white">
-                    <h3 class="h5 mb-0">
-                        <i class="fas fa-robot me-2"></i>AI Coaching Feedback
-                    </h3>
-                </div>
-                <div class="card-body">
-                    <div class="alert alert-light border-start border-success border-4">
-                        <p class="mb-0">{{ analysis.analysis_summary.ai_feedback|linebreaksbr }}</p>
-                    </div>
-                    <div class="text-center">
-                        <button class="btn btn-sm btn-outline-success" onclick="speakFeedback()">
-                            <i class="fas fa-volume-up me-1"></i>Listen to Feedback
-                        </button>
-                    </div>
-                </div>
-            </div>
-            {% endif %}
-            {% comment %} End New AI Feedback Section {% endcomment %}
         </div>
+
+        <div class="col-lg-5">
+            {% if analysis.analysis_summary and analysis.analysis_summary.angles and analysis.analysis_summary.ideal_angles %}
+            <div class="card dashboard-card mb-3">
+                <div class="card-header py-2">
+                    <h3 class="h6 mb-0"><i class="fas fa-ruler-combined me-2"></i>Joint Angle Analysis (Elbow)</h3>
+                </div>
+                <div class="card-body p-3">
+                    <table class="table table-sm table-hover align-middle mb-1">
+                        <thead>
+                            <tr class="small text-muted">
+                                <th>Phase</th>
+                                <th>Your Angle</th>
+                                <th>Target</th>
+                                <th class="text-end">Delta</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% with diff=analysis.analysis_summary.angle_differences.pre_hit %}
+                            <tr>
+                                <td class="fw-semibold">Pre-Hit</td>
+                                <td>{{ analysis.analysis_summary.angles.pre_hit|default_if_none:"N/A"|floatformat:1 }}°</td>
+                                <td class="text-muted">{{ analysis.analysis_summary.ideal_angles.pre_hit|default_if_none:"N/A"|floatformat:1 }}°</td>
+                                <td class="text-end">
+                                    {% if diff is not None %}
+                                        <span class="badge {% if diff > 12 or diff < -12 %}bg-warning text-dark{% else %}bg-success{% endif %}">
+                                            {% if diff > 0 %}+{% endif %}{{ diff|floatformat:1 }}°
+                                        </span>
+                                    {% else %}N/A{% endif %}
+                                </td>
+                            </tr>
+                            {% endwith %}
+                            {% with diff=analysis.analysis_summary.angle_differences.hit %}
+                            <tr>
+                                <td class="fw-semibold">Hit</td>
+                                <td>{{ analysis.analysis_summary.angles.hit|default_if_none:"N/A"|floatformat:1 }}°</td>
+                                <td class="text-muted">{{ analysis.analysis_summary.ideal_angles.hit|default_if_none:"N/A"|floatformat:1 }}°</td>
+                                <td class="text-end">
+                                    {% if diff is not None %}
+                                        <span class="badge {% if diff > 12 or diff < -12 %}bg-danger{% else %}bg-success{% endif %}">
+                                            {% if diff > 0 %}+{% endif %}{{ diff|floatformat:1 }}°
+                                        </span>
+                                    {% else %}N/A{% endif %}
+                                </td>
+                            </tr>
+                            {% endwith %}
+                            {% with diff=analysis.analysis_summary.angle_differences.follow_through %}
+                            <tr>
+                                <td class="fw-semibold">Follow-Through</td>
+                                <td>{{ analysis.analysis_summary.angles.follow_through|default_if_none:"N/A"|floatformat:1 }}°</td>
+                                <td class="text-muted">{{ analysis.analysis_summary.ideal_angles.follow_through|default_if_none:"N/A"|floatformat:1 }}°</td>
+                                <td class="text-end">
+                                    {% if diff is not None %}
+                                        <span class="badge {% if diff > 12 or diff < -12 %}bg-warning text-dark{% else %}bg-success{% endif %}">
+                                            {% if diff > 0 %}+{% endif %}{{ diff|floatformat:1 }}°
+                                        </span>
+                                    {% else %}N/A{% endif %}
+                                </td>
+                            </tr>
+                            {% endwith %}
+                        </tbody>
+                    </table>
+                    <div class="small text-muted">Negative (−) = more bent than target; Positive (+) = straighter than target.</div>
+                </div>
+            </div>
+            {% endif %}
+
+            {% if hit_footwork %}
+            <div class="card dashboard-card mb-3">
+                <div class="card-header py-2 d-flex justify-content-between align-items-center">
+                    <h3 class="h6 mb-0"><i class="fas fa-running me-2"></i>3D Footwork &amp; Biomechanics</h3>
+                    <span class="badge bg-info text-dark">InstantHMR v1.1</span>
+                </div>
+                <div class="card-body p-3">
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Left / Right Knee</div>
+                                <div class="fw-val">{{ hit_footwork.left_knee_angle_3d|default_if_none:"N/A" }}° / {{ hit_footwork.right_knee_angle_3d|default_if_none:"N/A" }}°</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Stance Width</div>
+                                <div class="fw-val">{{ hit_footwork.stance_width_m|default_if_none:"N/A" }} m</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Hip-Shoulder Twist</div>
+                                <div class="fw-val">{{ hit_footwork.hip_shoulder_separation_deg|default_if_none:"N/A" }}°</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Contact Above Head</div>
+                                <div class="fw-val">{{ hit_footwork.contact_above_head_m|default_if_none:"N/A" }} m</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Heel Lift</div>
+                                <div class="fw-val">{{ hit_footwork.heel_lift_m|default_if_none:"N/A" }} m</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Frame Skip / FPS</div>
+                                <div class="fw-val">Every {{ analysis.process_interval }}f · {{ analysis.analysis_summary.video_fps|default:analysis.source_fps|default:"Auto"|floatformat:0 }}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+
+            {% if analysis.analysis_summary and analysis.analysis_summary.court_world_3d %}
+            <div class="card dashboard-card mb-3">
+                <div class="card-header py-2">
+                    <h3 class="h6 mb-0"><i class="fas fa-map-marker-alt me-2"></i>3D Court World Position</h3>
+                </div>
+                <div class="card-body p-3 small">
+                    <div class="row g-2">
+                        <div class="col-6"><strong>Dominant Zone:</strong><br>{{ analysis.analysis_summary.court_world_3d.dominant_zone|default:"Unknown" }}</div>
+                        <div class="col-6"><strong>Hit Zone:</strong><br>{{ analysis.analysis_summary.court_world_3d.phase_positions.hit.zone|default:"Unknown" }}</div>
+                        <div class="col-6"><strong>Footwork Travel:</strong> {{ analysis.analysis_summary.court_world_3d.footwork_travel_m|default:"0" }}m</div>
+                        <div class="col-6"><strong>Camera Height:</strong> {{ analysis.analysis_summary.court_world_3d.camera_height_m|default:"N/A" }}m</div>
+                    </div>
+                </div>
+            </div>
+            {% elif analysis.analysis_summary.shuttle_physics %}
+            <div class="card dashboard-card mb-3">
+                <div class="card-header py-2">
+                    <h3 class="h6 mb-0"><i class="fas fa-cog me-2"></i>Tracking &amp; Physics Summary</h3>
+                </div>
+                <div class="card-body p-3 small">
+                    <div class="d-flex justify-content-between mb-1">
+                        <span><strong>Shuttle Track Points:</strong> {{ analysis.analysis_summary.shuttle_physics.smoothed_detections|default:"0" }} (outliers rejected: {{ analysis.analysis_summary.shuttle_physics.outliers_rejected|default:"0" }})</span>
+                    </div>
+                    {% if analysis.analysis_summary.shuttle_physics.hit_event %}
+                    <div class="text-muted">
+                        Impact detected at frame <strong>#{{ analysis.analysis_summary.shuttle_physics.hit_event.frame_idx }}</strong>
+                        ({{ analysis.analysis_summary.shuttle_physics.hit_event.timestamp|floatformat:2 }}s · {{ analysis.analysis_summary.shuttle_physics.hit_event.direction_change_deg }}° deflection).
+                        Post-follow-through frames are copied without extra tracking to save compute.
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+            {% endif %}
+        </div>
+
+        <!-- Full-Width Structured AI Coaching Report -->
+        {% if analysis.analysis_summary and analysis.analysis_summary.ai_feedback %}
+        <div class="col-12 mb-3">
+            <div class="card dashboard-card">
+                <div class="card-header py-2 d-flex justify-content-between align-items-center">
+                    <h3 class="h6 mb-0"><i class="fas fa-brain me-2"></i>AI Coaching Breakdown</h3>
+                    <span class="badge bg-light text-dark">Qwen3.5-4B Vision</span>
+                </div>
+                <div class="card-body p-3">
+                    {% if parsed_feedback.is_structured %}
+                        {% if parsed_feedback.overall %}
+                        <div class="coach-overall-callout mb-3">
+                            <div class="small fw-bold text-uppercase text-success mb-1"><i class="fas fa-bullseye me-1"></i>Overall Assessment</div>
+                            <p class="mb-0">{{ parsed_feedback.overall }}</p>
+                        </div>
+                        {% endif %}
+
+                        {% if parsed_feedback.phases %}
+                        <div class="row g-3 mb-3">
+                            {% for p in parsed_feedback.phases %}
+                            <div class="col-md-4">
+                                <div class="coach-phase-card phase-{{ p.key }}">
+                                    <div class="d-flex justify-content-between align-items-center mb-1">
+                                        <span class="fw-bold small text-uppercase">{{ p.label }}</span>
+                                        {% if p.key == 'pre_hit' and analysis.analysis_summary.angles.pre_hit %}
+                                            <span class="badge bg-secondary">{{ analysis.analysis_summary.angles.pre_hit|floatformat:1 }}° vs {{ analysis.analysis_summary.ideal_angles.pre_hit|floatformat:0 }}°</span>
+                                        {% elif p.key == 'hit' and analysis.analysis_summary.angles.hit %}
+                                            <span class="badge bg-secondary">{{ analysis.analysis_summary.angles.hit|floatformat:1 }}° vs {{ analysis.analysis_summary.ideal_angles.hit|floatformat:0 }}°</span>
+                                        {% elif p.key == 'follow_through' and analysis.analysis_summary.angles.follow_through %}
+                                            <span class="badge bg-secondary">{{ analysis.analysis_summary.angles.follow_through|floatformat:1 }}° vs {{ analysis.analysis_summary.ideal_angles.follow_through|floatformat:0 }}°</span>
+                                        {% endif %}
+                                    </div>
+                                    <p class="small mb-0 text-secondary">{{ p.text }}</p>
+                                </div>
+                            </div>
+                            {% endfor %}
+                        </div>
+                        {% endif %}
+
+                        <div class="row g-3">
+                            <div class="col-lg-5 d-flex flex-column gap-3">
+                                {% if parsed_feedback.footwork %}
+                                <div class="p-3 bg-white border rounded h-100">
+                                    <div class="small fw-bold text-uppercase text-primary mb-1"><i class="fas fa-shoe-prints me-1"></i>Footwork &amp; Court Positioning</div>
+                                    <p class="small mb-0 text-secondary">{{ parsed_feedback.footwork }}</p>
+                                </div>
+                                {% endif %}
+                                {% if parsed_feedback.drill %}
+                                <div class="coach-drill-box">
+                                    <div class="small fw-bold text-uppercase text-success mb-1"><i class="fas fa-dumbbell me-1"></i>Recommended Practice Drill</div>
+                                    <p class="small mb-0">{{ parsed_feedback.drill }}</p>
+                                </div>
+                                {% endif %}
+                            </div>
+
+                            {% if parsed_feedback.adjustments %}
+                            <div class="col-lg-7">
+                                <div class="small fw-bold text-uppercase text-muted mb-2"><i class="fas fa-tools me-1"></i>Priority Key Adjustments</div>
+                                <div class="d-flex flex-column gap-2">
+                                    {% for item in parsed_feedback.adjustments %}
+                                    <div class="coach-adj-item">
+                                        <span class="coach-adj-num">{{ forloop.counter }}</span>
+                                        <div class="small">{{ item }}</div>
+                                    </div>
+                                    {% endfor %}
+                                </div>
+                            </div>
+                            {% endif %}
+                        </div>
+                    {% else %}
+                        <p class="mb-0">{{ parsed_feedback.raw|linebreaksbr }}</p>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+        {% endif %}
+        {% if analysis.shot_type == 'game_analysis' or analysis.enable_3d_court_world or analysis.analysis_summary.court_world_3d %}
+        <!-- RallyLens-Inspired Post-Match Court & Interactive Partial-Court Calibration Panel -->
+        <div class="col-12">
+            <div class="card border-0 shadow-sm mb-4" style="background: #0f172a; color: #f8fafc;">
+                <div class="card-header d-flex justify-content-between align-items-center" style="background: #1e293b; border-bottom: 1px solid #334155;">
+                    <div>
+                        <h3 class="h5 mb-0 text-white">
+                            <i class="fas fa-chess-board me-2 text-info"></i>
+                            RallyLens Court &amp; Spatial Analytics
+                        </h3>
+                        <small class="text-secondary">Top-down BWF court projection, partial-court net extrapolation &amp; 4-point calibration</small>
+                    </div>
+                    <button id="toggleCalibrationBtn" class="btn btn-sm btn-outline-info">
+                        <i class="fas fa-crosshairs me-1"></i>Calibrate Court
+                    </button>
+                </div>
+                <div class="card-body">
+                    <div class="row g-4 align-items-start">
+                        <!-- 2D BWF Court Minimap -->
+                        <div class="col-lg-5 text-center">
+                            <div class="p-3 rounded" style="background: #1e293b;">
+                                <div class="d-flex justify-content-between align-items-center mb-2">
+                                    <span class="badge bg-success">BWF Court (6.10m × 13.40m)</span>
+                                    <span id="calibrationStatusBadge" class="badge {% if analysis.analysis_summary.court_calibration %}bg-info{% else %}bg-secondary{% endif %}">
+                                        {% if analysis.analysis_summary.court_calibration %}Calibrated{% else %}Uncalibrated{% endif %}
+                                    </span>
+                                </div>
+                                <svg id="bwfCourtSvg" viewBox="0 0 305 670" class="img-fluid rounded shadow" style="max-height: 360px; background: #166534; border: 3px solid #f8fafc;">
+                                    <!-- Outer Doubles Boundary (6.10m x 13.40m -> 305 x 670) -->
+                                    <rect x="0" y="0" width="305" height="670" fill="none" stroke="#ffffff" stroke-width="3"/>
+                                    <!-- Singles Sidelines (0.46m inset -> 23px) -->
+                                    <line x1="23" y1="0" x2="23" y2="670" stroke="#ffffff" stroke-width="2"/>
+                                    <line x1="282" y1="0" x2="282" y2="670" stroke="#ffffff" stroke-width="2"/>
+                                    <!-- Back Doubles Long Service Lines (0.76m inset -> 38px) -->
+                                    <line x1="0" y1="38" x2="305" y2="38" stroke="#ffffff" stroke-width="2"/>
+                                    <line x1="0" y1="632" x2="305" y2="632" stroke="#ffffff" stroke-width="2"/>
+                                    <!-- Net Line (6.70m -> 335px) -->
+                                    <line x1="0" y1="335" x2="305" y2="335" stroke="#38bdf8" stroke-width="4" stroke-dasharray="6,4"/>
+                                    <!-- Short Service Lines (1.98m from net -> 99px) -->
+                                    <line x1="0" y1="236" x2="305" y2="236" stroke="#ffffff" stroke-width="2"/>
+                                    <line x1="0" y1="434" x2="305" y2="434" stroke="#ffffff" stroke-width="2"/>
+                                    <!-- Center Lines -->
+                                    <line x1="152.5" y1="0" x2="152.5" y2="236" stroke="#ffffff" stroke-width="2"/>
+                                    <line x1="152.5" y1="434" x2="152.5" y2="670" stroke="#ffffff" stroke-width="2"/>
+                                    <!-- Player & Shuttle Markers -->
+                                    <g id="courtMarkers"></g>
+                                </svg>
+                                {% if analysis.analysis_summary.court_world_3d.zone_distribution %}
+                                <div class="mt-2 d-flex flex-wrap justify-content-center gap-1">
+                                    {% for zname, zpct in analysis.analysis_summary.court_world_3d.zone_distribution.items %}
+                                    <span class="badge bg-dark border border-secondary">{{ zname }}: {{ zpct }}%</span>
+                                    {% endfor %}
+                                </div>
+                                {% endif %}
+                            </div>
+                        </div>
+
+                        <!-- Interactive Calibration Canvas & Telemetry -->
+                        <div class="col-lg-7">
+                            <div id="calibrationPanel" style="display: none; background: #1e293b;" class="p-3 rounded mb-3">
+                                <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                                    <h5 class="h6 text-info mb-0"><i class="fas fa-vector-square me-1"></i>Interactive Court &amp; Net Calibration</h5>
+                                    <button id="resetCalibrationBtn" type="button" class="btn btn-xs btn-outline-secondary btn-sm py-0 px-2">Reset Pins</button>
+                                </div>
+                                <p class="small text-warning mb-2" id="calibrationHint">
+                                    Select a calibration preset matching what is visible in the frame, then click the 4 floor landmarks in order.
+                                </p>
+                                <div class="mb-2 text-center bg-dark rounded p-1 border border-secondary">
+                                    <canvas id="calibrationCanvas" style="max-width: 100%; height: auto; cursor: crosshair; display: block; margin: 0 auto;"></canvas>
+                                </div>
+                                <div class="d-flex gap-2 mb-2 flex-wrap align-items-center">
+                                    <select id="courtRegionSelect" class="form-select form-select-sm w-auto bg-dark text-light border-secondary">
+                                        <option value="left_rear_to_net" {% if analysis.court_region == 'left_rear_to_net' or analysis.court_region == 'half' %}selected{% endif %}>Partial Side: Left Rear Corner → Net (Extrapolates Full Court)</option>
+                                        <option value="right_rear_to_net" {% if analysis.court_region == 'right_rear_to_net' %}selected{% endif %}>Partial Side: Right Rear Corner → Net (Extrapolates Full Court)</option>
+                                        <option value="full" {% if analysis.court_region == 'full' %}selected{% endif %}>Full Court Top-Down (6.10m × 13.40m)</option>
+                                        <option value="half">Half Court Top-Down (6.10m × 6.70m)</option>
+                                        <option value="singles_full">Singles Full (5.18m × 13.40m)</option>
+                                        <option value="singles_half">Singles Half (5.18m × 6.70m)</option>
+                                    </select>
+                                    <button id="autoDetectCourtBtn" type="button" class="btn btn-sm btn-outline-warning">Auto-Detect</button>
+                                    <button id="saveCalibrationBtn" type="button" class="btn btn-sm btn-info" disabled>Save &amp; Extrapolate Court</button>
+                                </div>
+                                <div id="calibrationPointsList" class="small text-secondary">
+                                    Points selected: 0 / 4
+                                </div>
+                            </div>
+
+                            <div class="row g-3">
+                                <div class="col-sm-6">
+                                    <div class="p-3 rounded" style="background: #1e293b;">
+                                        <div class="small text-secondary">Shuttle Tracker</div>
+                                        <div class="h5 mb-0 text-info">TrackNetV6 / RF-DETR Nano</div>
+                                        <small class="text-secondary">Motion-gated shuttle tracker</small>
+                                    </div>
+                                </div>
+                                <div class="col-sm-6">
+                                    <div class="p-3 rounded" style="background: #1e293b;">
+                                        <div class="small text-secondary">Coaching Engine</div>
+                                        <div class="h5 mb-0 text-success">Qwen3.5-4B Vision (Local)</div>
+                                        <small class="text-secondary">llama-server + mmproj · {{ analysis.analysis_summary.pose_backend|default:"InstantHMR v1.1 + RF-DETR" }}</small>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endif %}
     {% endif %}
 </div>
 {% endblock %}
 
 {% block extra_js %}
-<!-- Video.js JavaScript -->
-<script src="https://vjs.zencdn.net/8.13.0/video.min.js"></script>
-
 <script>
-    // Global variables
-    let player;
-    let speechSynthesis = window.speechSynthesis;
-    
+    function getCsrfToken() {
+        const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+        return match ? decodeURIComponent(match[1]) : '';
+    }
+</script>
+{% if is_running or not analysis.is_analyzed %}
+<script>
     $(document).ready(function() {
-        // Initialize fade-in animations
-        $('.fade-in').each(function(index) {
-            $(this).delay(index * 100).animate({opacity: 1}, 300);
-        });
-        
-        // Initialize Video.js player if video exists
-        {% if analysis.is_analyzed and analysis.output_video %}
-        initializeVideoPlayer();
-        {% endif %}
-        
-        // Initialize analysis functionality
-        {% if is_running or not analysis.is_analyzed %}
-        initializeAnalysis();
-        {% endif %}
-    });
-    
-    // Video Player Functions
-    function initializeVideoPlayer() {
-        const videoElement = document.getElementById('analysis-video');
-        if (videoElement) {
-            player = videojs(videoElement, {
-                responsive: true,
-                fluid: true,
-                playbackRates: [0.125, 0.25, 0.5, 0.75, 1, 1.5, 2],
-                controls: true,
-                preload: 'auto',
-                techOrder: ['html5'],
-                html5: {
-                    nativeVideoTracks: false,
-                    nativeAudioTracks: false,
-                    nativeTextTracks: false
-                }
-            });
-            
-            // Player event handlers
-            player.on('ready', function() {
-                console.log('Video player ready');
-            });
-            
-            player.on('play', function() {
-                // Video started playing
-            });
-            
-            player.on('pause', function() {
-                // Video paused
-            });
-            
-            player.on('ended', function() {
-                // Video ended
-                // Check if loop is enabled
-                const loopBtn = document.getElementById('loop-btn');
-                if (loopBtn && loopBtn.classList.contains('loop-active')) {
-                    player.currentTime(0);
-                    player.play();
-                } else {
-                    showVideoEndMessage();
-                }
-            });
-            
-            player.on('error', function(e) {
-                console.error('Video error:', e);
-                showVideoError();
-            });
-        }
-    }
-    
-    // Speed Control Functions
-    function setPlaybackSpeed(speed) {
-        if (player) {
-            player.playbackRate(speed);
-            
-            // Update button states
-            document.querySelectorAll('.video-controls .btn-group .btn').forEach(btn => {
-                btn.classList.remove('btn-primary');
-                btn.classList.add('btn-outline-primary');
-            });
-            
-            // Highlight active speed button
-            const activeBtn = document.querySelector(`button[onclick="setPlaybackSpeed(${speed})"]`);
-            if (activeBtn) {
-                activeBtn.classList.remove('btn-outline-primary');
-                activeBtn.classList.add('btn-primary');
-            }
-            
-            showToast('Speed Changed', `Playback speed set to ${speed}x`, 'info');
-        }
-    }
-    
-    // Loop Control Functions
-    function toggleLoop() {
-        const loopBtn = document.getElementById('loop-btn');
-        const isLooping = loopBtn.classList.contains('loop-active');
-        
-        if (isLooping) {
-            // Disable loop
-            loopBtn.classList.remove('loop-active', 'btn-success');
-            loopBtn.classList.add('btn-outline-primary');
-            loopBtn.innerHTML = '<i class="fas fa-sync-alt me-1"></i>Loop: OFF';
-            showToast('Loop Disabled', 'Video will not loop automatically', 'info');
-        } else {
-            // Enable loop
-            loopBtn.classList.remove('btn-outline-primary');
-            loopBtn.classList.add('loop-active', 'btn-success');
-            loopBtn.innerHTML = '<i class="fas fa-sync-alt me-1"></i>Loop: ON';
-            showToast('Loop Enabled', 'Video will loop automatically', 'success');
-        }
-    }
-    
-
-    
-    function showVideoEndMessage() {
-        const toast = `
-            <div class="toast-container position-fixed top-0 end-0 p-3">
-                <div class="toast show" role="alert">
-                    <div class="toast-header">
-                        <i class="fas fa-check-circle text-success me-2"></i>
-                        <strong class="me-auto">Video Complete</strong>
-                        <button type="button" class="btn-close" data-bs-dismiss="toast"></button>
-                    </div>
-                    <div class="toast-body">
-                        Analysis video playback completed. Review the insights on the right!
-                    </div>
-                </div>
-            </div>
-        `;
-        $('body').append(toast);
-        setTimeout(() => $('.toast').remove(), 5000);
-    }
-    
-    function showVideoError() {
-        const toast = `
-            <div class="toast-container position-fixed top-0 end-0 p-3">
-                <div class="toast show" role="alert">
-                    <div class="toast-header">
-                        <i class="fas fa-exclamation-triangle text-danger me-2"></i>
-                        <strong class="me-auto">Video Error</strong>
-                        <button type="button" class="btn-close" data-bs-dismiss="toast"></button>
-                    </div>
-                    <div class="toast-body">
-                        There was an error playing the video. Please try refreshing the page.
-                    </div>
-                </div>
-            </div>
-        `;
-        $('body').append(toast);
-    }
-    
-    // Image Modal Functions
-    function openImageModal(src, title) {
-        // Try jQuery first (if available), then vanilla JS
-        if (typeof $ !== 'undefined') {
-            const $modal = $('#imageModal');
-            const $modalImg = $('#modalImage');
-            
-            if ($modal.length && $modalImg.length) {
-                $modalImg.attr('src', src);
-                $modalImg.attr('alt', title);
-                $modal.addClass('active');
-                
-                // Add keyboard support
-                $(document).off('keydown.imageModal').on('keydown.imageModal', function(e) {
-                    if (e.key === 'Escape') {
-                        closeImageModal();
-                    }
-                });
-                return;
-            }
-        }
-        
-        // Fallback to vanilla JS
-        const modal = document.getElementById('imageModal');
-        const modalImg = document.getElementById('modalImage');
-        
-        if (!modal || !modalImg) {
-            console.error('Modal elements not found');
-            return;
-        }
-        
-        modalImg.src = src;
-        modalImg.alt = title;
-        modal.classList.add('active');
-        
-        // Add keyboard support (remove any existing listeners first)
-        document.removeEventListener('keydown', handleModalKeydown);
-        document.addEventListener('keydown', handleModalKeydown);
-    }
-    
-    function handleModalKeydown(e) {
-        if (e.key === 'Escape') {
-            closeImageModal();
-        }
-    }
-    
-    function closeImageModal() {
-        // Try jQuery first (if available), then vanilla JS
-        if (typeof $ !== 'undefined') {
-            const $modal = $('#imageModal');
-            if ($modal.length) {
-                $modal.removeClass('active');
-                $(document).off('keydown.imageModal');
-                return;
-            }
-        }
-        
-        // Fallback to vanilla JS
-        const modal = document.getElementById('imageModal');
-        if (modal) {
-            modal.classList.remove('active');
-        }
-        // Remove event listener when closing
-        document.removeEventListener('keydown', handleModalKeydown);
-    }
-    
-    // Add click outside to close modal
-    document.addEventListener('DOMContentLoaded', function() {
-        const modal = document.getElementById('imageModal');
-        if (modal) {
-            modal.addEventListener('click', function(e) {
-                if (e.target === modal) {
-                    closeImageModal();
-                }
-            });
-        }
-    });
-    
-    // Download Functions
-    function downloadVideo() {
-        {% if analysis.output_video %}
-        const link = document.createElement('a');
-        link.href = '{% url "analyzer:download_analysis" analysis.id %}';
-        link.download = 'analysis_{{ analysis.id }}_video.mp4';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        
-        // Show success message
-        showToast('Download Started', 'Your video download has started!', 'success');
-        {% endif %}
-    }
-    
-    function downloadImages() {
-        {% if analysis.is_analyzed %}
-        const link = document.createElement('a');
-        link.href = '{% url "analyzer:download_analysis_images" analysis.id %}';
-        link.download = 'analysis_{{ analysis.id }}_frames.zip';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        
-        showToast('Download Started', 'Your image download has started!', 'success');
-        {% endif %}
-    }
-
-    function downloadAnalysis() {
-        downloadImages();
-    }
-    
-    // Share Function
-    function shareVideo() {
-        if (navigator.share) {
-            navigator.share({
-                title: 'Badminton Analysis #{{ analysis.id }}',
-                text: 'Check out my badminton shot analysis!',
-                url: window.location.href
-            }).then(() => {
-                showToast('Shared', 'Analysis shared successfully!', 'success');
-            }).catch(err => {
-                copyToClipboard();
-            });
-        } else {
-            copyToClipboard();
-        }
-    }
-    
-    function copyToClipboard() {
-        navigator.clipboard.writeText(window.location.href).then(() => {
-            showToast('Copied', 'Analysis URL copied to clipboard!', 'info');
-        }).catch(err => {
-            console.log('Error copying:', err);
-            showToast('Error', 'Unable to copy URL. Please copy manually.', 'error');
-        });
-    }
-    
-    // Text-to-Speech Function
-    function speakFeedback() {
-        {% if analysis.analysis_summary and analysis.analysis_summary.ai_feedback %}
-        const text = `{{ analysis.analysis_summary.ai_feedback|escapejs }}`;
-        
-        if (speechSynthesis.speaking) {
-            speechSynthesis.cancel();
-            return;
-        }
-        
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.rate = 0.8;
-        utterance.pitch = 1;
-        utterance.volume = 0.8;
-        
-        utterance.onstart = function() {
-            $('button[onclick="speakFeedback()"]').html('<i class="fas fa-stop me-1"></i>Stop Reading');
-        };
-        
-        utterance.onend = function() {
-            $('button[onclick="speakFeedback()"]').html('<i class="fas fa-volume-up me-1"></i>Listen to Feedback');
-        };
-        
-        speechSynthesis.speak(utterance);
-        {% endif %}
-    }
-    
-    // Toast Notification Function
-    function showToast(title, message, type = 'info') {
-        const icons = {
-            success: 'fas fa-check-circle text-success',
-            error: 'fas fa-exclamation-triangle text-danger',
-            info: 'fas fa-info-circle text-info',
-            warning: 'fas fa-exclamation-circle text-warning'
-        };
-        
-        const toast = `
-            <div class="toast-container position-fixed top-0 end-0 p-3">
-                <div class="toast show" role="alert">
-                    <div class="toast-header">
-                        <i class="${icons[type]} me-2"></i>
-                        <strong class="me-auto">${title}</strong>
-                        <button type="button" class="btn-close" data-bs-dismiss="toast"></button>
-                    </div>
-                    <div class="toast-body">
-                        ${message}
-                    </div>
-                </div>
-            </div>
-        `;
-        
-        $('body').append(toast);
-        setTimeout(() => $('.toast').remove(), 5000);
-    }
-    
-    // Analysis Functions
-    function initializeAnalysis() {
         const analysisId = {{ analysis.id }};
         let progressInterval;
         
         // Start analysis function
         function startAnalysis() {
-            $('#analysisProgress').show().addClass('fade-in');
+            // Show progress UI immediately and hide start card
+            $('#analysisProgress').show();
             $('#startAnalysisCard').hide();
-            $('#stopAnalysisBtn').prop('disabled', false).html('<i class="fas fa-stop me-2"></i> Stop Analysis');
             
+            // Reset progress to 0
             const progressBar = $('.progress-bar');
-            progressBar.removeClass('bg-warning bg-danger').addClass('bg-success');
             progressBar.css('width', '0%');
-            progressBar.html('<span class="fw-bold">0%</span>');
-            $('#statusMessage').html('<div class="spinner mb-2"></div><p class="mb-0">Starting analysis...</p>');
+            progressBar.text('0%');
+            $('#statusMessage').text('Starting analysis...');
+
+            const enable3dToggle = $('#enable3dCourtToggle');
+            const regionGroup = $('#startCourtRegionGroup');
+            if (enable3dToggle.length && regionGroup.length) {
+                enable3dToggle.on('change', function() {
+                    regionGroup.toggle(this.checked);
+                });
+            }
 
             $.ajax({
                 url: "{% url 'analyzer:start_analysis' analysis.id %}",
                 type: "POST",
+                headers: { "X-CSRFToken": getCsrfToken() },
+                contentType: "application/json",
+                data: JSON.stringify({
+                    enable_3d_court_world: enable3dToggle.length ? enable3dToggle.is(':checked') : false,
+                    court_region: $('#startCourtRegionSelect').length ? $('#startCourtRegionSelect').val() : 'full'
+                }),
                 success: function(data) {
                     if (data.status === 'started' || data.status === 'running') {
+                        // Start progress polling
                         startProgressPolling();
-                        showToast('Analysis Started', 'Your video analysis has begun!', 'success');
                     } else {
-                        showToast('Error', data.message, 'error');
+                        alert('Error: ' + data.message);
+                        // If error, revert UI
                         $('#analysisProgress').hide();
                         $('#startAnalysisCard').show();
                     }
                 },
                 error: function() {
-                    showToast('Error', 'Error starting analysis. Please try again.', 'error');
+                    alert('Error starting analysis. Please try again.');
+                    // If error, revert UI
                     $('#analysisProgress').hide();
                     $('#startAnalysisCard').show();
                 }
@@ -1261,116 +846,861 @@
         
         // Stop analysis function
         function stopAnalysis() {
-            $('#stopAnalysisBtn').prop('disabled', true).html('<i class="fas fa-spinner fa-spin me-2"></i>Canceling...');
-
             $.ajax({
                 url: "{% url 'analyzer:stop_analysis' analysis.id %}",
                 type: "POST",
+                headers: { "X-CSRFToken": getCsrfToken() },
                 success: function(data) {
-                    $('#statusMessage').html('<p class="mb-0">' + data.message + '</p>');
-                    showToast('Cancellation Requested', data.message, 'warning');
+                    $('#statusMessage').text(data.message);
                 },
                 error: function() {
-                    $('#stopAnalysisBtn').prop('disabled', false).html('<i class="fas fa-stop me-2"></i> Stop Analysis');
-                    showToast('Error', 'Error stopping analysis. Please try again.', 'error');
+                    alert('Error stopping analysis. Please try again.');
                 }
             });
         }
         
-        // Progress polling
+        // Poll for progress updates
         function startProgressPolling() {
+            // Clear any existing interval
             if (progressInterval) {
                 clearInterval(progressInterval);
             }
             
+            // First immediate check to get initial status
             checkProgress();
-            progressInterval = setInterval(checkProgress, 1000);
+            
+            // Set up new polling interval
+            progressInterval = setInterval(checkProgress, 1000); // Poll every second
         }
         
+        // Function to check progress
         function checkProgress() {
+            console.log("Checking progress for analysis ID: {{ analysis.id }}");
+            
             $.ajax({
                 url: "{% url 'analyzer:analysis_progress' analysis.id %}",
                 type: "GET",
                 success: function(data) {
+                    console.log("Progress update received:", data); // Debug log
+                    
+                    // Update progress bar only if valid progress is received
                     const progressBar = $('.progress-bar');
                     if (typeof data.progress === 'number') {
                         progressBar.css('width', data.progress + '%');
-                        progressBar.html('<span class="fw-bold">' + data.progress + '%</span>');
-                    }
-
-                    if (data.status === 'canceling') {
-                        progressBar.removeClass('bg-success bg-danger').addClass('bg-warning');
-                        $('#statusMessage').html('<p class="mb-0 text-warning">' + data.message + '</p>');
-                        $('#stopAnalysisBtn').prop('disabled', true).html('<i class="fas fa-spinner fa-spin me-2"></i>Canceling...');
-                        return;
-                    }
-
-                    if (data.status === 'error') {
-                        progressBar.removeClass('bg-success bg-warning').addClass('bg-danger');
-                    } else {
-                        progressBar.removeClass('bg-warning bg-danger').addClass('bg-success');
+                        progressBar.text(data.progress + '%');
                     }
                     
-                    const statusHtml = data.message ? 
-                        '<p class="mb-0">' + data.message + '</p>' : 
-                        '<div class="spinner mb-2"></div><p class="mb-0">Processing... (If stuck, try refreshing)</p>';
+                    // Update status message safely as plain text (prevents XSS)
+                    $('#statusMessage').text(
+                        data.message ||
+                        'Processing... (If stuck, try refreshing the page)'
+                    );
                     
-                    $('#statusMessage').html(statusHtml);
-                    
-                    if (data.status === 'completed' || data.status === 'error' || data.status === 'canceled') {
+                    // Handle completion or error
+                    if (data.status === 'completed' || data.status === 'error') {
                         clearInterval(progressInterval);
                         
                         if (data.status === 'completed') {
-                            $('#statusMessage').html('<p class="mb-0">Analysis completed successfully! Reloading page...</p>');
-                            showToast('Success', 'Analysis completed successfully!', 'success');
+                            $('#statusMessage').text('Analysis completed successfully! Reloading page...');
                             
+                            // Set a flag in localStorage to prevent infinite refresh loop
                             const refreshKey = 'analysis_' + analysisId + '_refreshed';
                             if (!localStorage.getItem(refreshKey)) {
+                                // Only reload once
                                 localStorage.setItem(refreshKey, 'true');
-                                setTimeout(() => window.location.reload(), 2000);
+                                setTimeout(function() {
+                                    window.location.reload();
+                                }, 1000);
                             } else {
-                                setTimeout(() => localStorage.removeItem(refreshKey), 30000);
-                                $('#statusMessage').html('<p class="mb-0">Analysis completed successfully! View results below.</p>');
+                                // Clear the flag after 30 seconds
+                                setTimeout(function() {
+                                    localStorage.removeItem(refreshKey);
+                                }, 30000);
+                                $('#statusMessage').text('Analysis completed successfully! View results below.');
                             }
                         } else if (data.status === 'error') {
-                            $('#statusMessage').html('<p class="mb-0 text-danger">Error: ' + data.message + '</p>');
-                            showToast('Error', data.message, 'error');
-                            $('#stopAnalysisBtn').prop('disabled', false).html('<i class="fas fa-stop me-2"></i> Stop Analysis');
-                            $('#analysisProgress').hide();
-                            $('#startAnalysisCard').show();
-                        } else if (data.status === 'canceled') {
-                            $('#statusMessage').html('<p class="mb-0 text-warning">' + data.message + '</p>');
-                            showToast('Analysis Canceled', data.message || 'Analysis canceled', 'warning');
-                            $('#stopAnalysisBtn').prop('disabled', false).html('<i class="fas fa-stop me-2"></i> Stop Analysis');
-                            $('#analysisProgress').hide();
-                            $('#startAnalysisCard').show();
+                            $('#statusMessage').text('Error: ' + data.message);
                         }
                     }
                 },
                 error: function() {
-                    $('#statusMessage').html('<p class="mb-0 text-warning">Error fetching progress. Please wait...</p>');
+                    console.log("Error fetching progress");
+                    $('#statusMessage').text('Error fetching progress. Please wait...');
                 }
             });
         }
         
-        // Bind event handlers
+        // Bind click handlers
         $('#startAnalysisBtn').click(startAnalysis);
         $('#stopAnalysisBtn').click(stopAnalysis);
         
-        // Auto-start if running
+        // Start progress polling if analysis is already running
         {% if is_running %}
             startProgressPolling();
         {% endif %}
-    }
-    
-    // Cleanup function
-    $(window).on('beforeunload', function() {
-        if (player) {
-            player.dispose();
+    });
+</script>
+{% endif %}
+
+{% if analysis.is_analyzed and analysis.output_video %}
+{% if overlay_telemetry %}{{ overlay_telemetry|json_script:"overlay-telemetry-json" }}{% endif %}
+<!-- Plyr.js (jsDelivr avoids stale cdn.plyr.io opaque cache collision) -->
+<script src="https://cdn.jsdelivr.net/npm/plyr@3.7.8/dist/plyr.polyfilled.min.js" integrity="sha384-uY96dzfvuqboyf1ttjj7NhH+Cgg8l9LT4a93HAQjtze7QeH8tVy2IfAWpb/CW9yQ" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        // Function to initialize Plyr
+        function initPlyr(videoElement) {
+            // Common Plyr options
+            const plyrOptions = {
+                controls: [
+                    'play-large', // The large play button in the center
+                    'restart', // Restart playback
+                    'rewind', // Rewind by the seek time (default 10 seconds)
+                    'play', // Play/pause playback
+                    'fast-forward', // Fast-forward by the seek time (default 10 seconds)
+                    'progress', // The progress bar and scrubber for playback and buffering
+                    'current-time', // The current time of playback
+                    'duration', // The full duration of the media
+                    'mute', // Toggle mute
+                    'volume', // Volume control
+                    'captions', // Toggle captions
+                    'settings', // Settings menu
+                    'pip', // Picture-in-picture (currently Safari only)
+                    'airplay', // Airplay (currently Safari only)
+                    'fullscreen' // Toggle fullscreen
+                ],
+                speed: {
+                    selected: 1,
+                    options: [0.125,0.25, 0.5, 0.75, 1, 1.25, 1.5, 2]
+                },
+                seekTime: 0.5,
+                iconUrl: 'https://cdn.jsdelivr.net/npm/plyr@3.7.8/dist/plyr.svg',
+                keyboard: { focused: true, global: true }
+            };
+            
+            // Initialize Plyr safely so native video + canvas overlay still work if CDN fails
+            if (typeof Plyr !== 'function') {
+                return null;
+            }
+            try {
+                return new Plyr(videoElement, plyrOptions);
+            } catch (err) {
+                console.warn('Plyr initialization fallback to native video:', err);
+                return null;
+            }
         }
-        if (speechSynthesis.speaking) {
-            speechSynthesis.cancel();
+        
+        // Find all video elements and initialize Plyr
+        const videoElements = document.querySelectorAll('.plyr-video');
+        const players = Array.from(videoElements).map(video => initPlyr(video)).filter(Boolean);
+        
+        // Event listeners, frame-by-frame stepping, and client-side canvas overlay
+        const primaryPlayer = players.length > 0 ? players[0] : null;
+        const mediaEl = (primaryPlayer && primaryPlayer.media) || document.getElementById('analyzedVideo');
+        if (mediaEl) {
+            const fpsSelect = document.getElementById('frameStepFps');
+            const readoutEl = document.getElementById('frameReadout');
+            const autoFps = parseFloat(mediaEl?.dataset?.fps || '30') || 30;
+
+            function getActiveFps() {
+                if (!fpsSelect || fpsSelect.value === 'auto') {
+                    return autoFps;
+                }
+                return parseFloat(fpsSelect.value) || autoFps;
+            }
+
+            function updateFrameReadout() {
+                if (!mediaEl || !readoutEl) return;
+                const t = Number.isFinite(mediaEl.currentTime) ? mediaEl.currentTime : 0;
+                const fps = getActiveFps();
+                const frameNum = Math.round(t * fps);
+                readoutEl.textContent = `Time: ${t.toFixed(3)}s | Frame: ${frameNum}`;
+            }
+
+            function stepFrames(deltaFrames) {
+                if (!mediaEl) return;
+                mediaEl.pause();
+                const fps = getActiveFps();
+                const stepSec = deltaFrames / fps;
+                const duration = Number.isFinite(mediaEl.duration) ? mediaEl.duration : Infinity;
+                const targetTime = Math.max(0, Math.min(duration, (mediaEl.currentTime || 0) + stepSec));
+                mediaEl.currentTime = targetTime;
+                updateFrameReadout();
+            }
+
+            document.querySelectorAll('.frame-step-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const delta = parseInt(btn.dataset.step || '0', 10);
+                    if (delta) stepFrames(delta);
+                });
+            });
+
+            if (fpsSelect) {
+                fpsSelect.addEventListener('change', updateFrameReadout);
+            }
+
+            document.addEventListener('keydown', (e) => {
+                const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+                if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+                if (e.key === ',' || e.key === '<') {
+                    e.preventDefault();
+                    stepFrames(e.shiftKey ? -5 : -1);
+                } else if (e.key === '.' || e.key === '>') {
+                    e.preventDefault();
+                    stepFrames(e.shiftKey ? 5 : 1);
+                }
+            });
+
+            if (mediaEl) {
+                mediaEl.addEventListener('timeupdate', updateFrameReadout);
+                mediaEl.addEventListener('seeked', updateFrameReadout);
+                mediaEl.addEventListener('loadedmetadata', updateFrameReadout);
+            }
+
+            if (primaryPlayer) {
+                primaryPlayer.on('ready', () => {
+                    updateFrameReadout();
+                });
+            }
+
+            document.querySelectorAll('.keyframe-thumb[data-seek-time]').forEach(card => {
+                card.addEventListener('click', () => {
+                    const rawTs = parseFloat(card.dataset.seekTime || '');
+                    if (!Number.isFinite(rawTs) || !mediaEl) return;
+                    mediaEl.pause();
+                    mediaEl.currentTime = Math.max(0, rawTs);
+                    updateFrameReadout();
+                });
+            });
+
+            // Client-side HTML5 <canvas> telemetry overlay (vector HUD, skeleton, shuttle comet tail, court lines)
+            const telemetryEl = document.getElementById('overlay-telemetry-json');
+            if (telemetryEl && mediaEl) {
+                let telemetry = null;
+                try { telemetry = JSON.parse(telemetryEl.textContent); } catch (err) { telemetry = null; }
+                const framesList = (telemetry && Array.isArray(telemetry.frames)) ? telemetry.frames : [];
+                if (framesList.length > 0) {
+                    const wrapper = mediaEl.closest('.plyr__video-wrapper') || mediaEl.parentElement;
+                    const overlayCanvas = document.createElement('canvas');
+                    overlayCanvas.id = 'overlayCanvas';
+                    overlayCanvas.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:2;';
+                    if (wrapper) wrapper.appendChild(overlayCanvas);
+                    const octx = overlayCanvas.getContext('2d');
+
+                    const layerState = { skeleton: true, shuttle: true, hud: true, court: true };
+                    document.querySelectorAll('.overlay-toggle').forEach(cb => {
+                        const layer = cb.dataset.layer;
+                        if (layer) layerState[layer] = cb.checked;
+                        cb.addEventListener('change', () => {
+                            if (layer) layerState[layer] = cb.checked;
+                            drawTelemetryAt(mediaEl.currentTime || 0);
+                        });
+                    });
+
+                    const FULL_LINKS = [[5,6],[5,7],[7,9],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
+                    const HIT_LINKS = [[5,6],[6,8],[8,10]];
+                    const PHASE_COL = {
+                        pre_hit: '#50dc78',
+                        hit: '#f55050',
+                        follow_through: '#41b9f5',
+                        '': '#38bdf8'
+                    };
+
+                    function lerp(a, b, alpha) {
+                        return a + (b - a) * alpha;
+                    }
+
+                    // Deduplicate repeated pose_stride=2 frames so linear interpolation smoothly bridges real 3D updates
+                    const poseFrames = [];
+                    let prevKpSig = '';
+                    framesList.forEach(fr => {
+                        if (fr && Array.isArray(fr.kp) && fr.kp.length >= 17) {
+                            const sig = `${fr.kp[6][0]},${fr.kp[6][1]}|${fr.kp[8][0]},${fr.kp[8][1]}|${fr.kp[10][0]},${fr.kp[10][1]}|${fr.kp[15][0]},${fr.kp[15][1]}`;
+                            if (sig !== prevKpSig) {
+                                poseFrames.push(fr);
+                                prevKpSig = sig;
+                            }
+                        }
+                    });
+                    const shuttleFrames = framesList.filter(fr => fr && Array.isArray(fr.sh) && fr.sh.length >= 3);
+
+                    function binarySearchBracket(arr, tSec) {
+                        if (arr.length === 0) return [null, null, -1];
+                        let lo = 0, hi = arr.length - 1;
+                        if (tSec <= arr[0].t) return [arr[0], arr[0], 0];
+                        if (tSec >= arr[hi].t) return [arr[hi], arr[hi], hi];
+                        while (lo <= hi) {
+                            const mid = (lo + hi) >> 1;
+                            if (arr[mid].t < tSec) lo = mid + 1;
+                            else hi = mid - 1;
+                        }
+                        const i0 = Math.max(0, hi);
+                        const i1 = Math.min(arr.length - 1, lo);
+                        return [arr[i0], arr[i1], i0];
+                    }
+
+                    function getInterpolatedPose(tSec) {
+                        const [p0, p1] = binarySearchBracket(poseFrames, tSec);
+                        if (!p0) return null;
+                        if (Math.abs(p0.t - tSec) > 0.18 && Math.abs(p1.t - tSec) > 0.18) return null;
+                        if (!p1 || p0 === p1 || p1.t <= p0.t || (p1.t - p0.t) > 0.18) {
+                            return (Math.abs(p1.t - tSec) < Math.abs(p0.t - tSec)) ? p1 : p0;
+                        }
+                        const alpha = Math.max(0, Math.min(1, (tSec - p0.t) / (p1.t - p0.t)));
+                        const near = alpha < 0.5 ? p0 : p1;
+                        const kp = p0.kp.map((k0, j) => {
+                            const k1 = p1.kp[j];
+                            if (k0 && k1 && k0[2] > 0.35 && k1[2] > 0.35) {
+                                return [lerp(k0[0], k1[0], alpha), lerp(k0[1], k1[1], alpha), Math.min(k0[2], k1[2])];
+                            }
+                            return (alpha < 0.5 ? k0 : k1) || [0, 0, 0];
+                        });
+                        let b = null;
+                        if (Array.isArray(p0.b) && Array.isArray(p1.b)) {
+                            b = p0.b.map((v0, j) => {
+                                const v1 = p1.b[j];
+                                return (v0 != null && v1 != null) ? lerp(Number(v0), Number(v1), alpha) : (near.b ? near.b[j] : null);
+                            });
+                        } else {
+                            b = near.b || null;
+                        }
+                        let cp = null;
+                        if (Array.isArray(p0.cp) && Array.isArray(p1.cp) && p0.cp[0] != null && p1.cp[0] != null) {
+                            cp = [lerp(Number(p0.cp[0]), Number(p1.cp[0]), alpha), lerp(Number(p0.cp[1]), Number(p1.cp[1]), alpha), near.cp ? near.cp[2] : ''];
+                        } else {
+                            cp = near.cp || null;
+                        }
+                        return {
+                            t: tSec,
+                            p: near.p || '',
+                            ok: near.ok,
+                            g: lerp(Number(p0.g || 0), Number(p1.g || 0), alpha),
+                            s: lerp(Number(p0.s || 0), Number(p1.s || 0), alpha),
+                            b,
+                            kp,
+                            cp,
+                        };
+                    }
+
+                    function getInterpolatedShuttle(tSec) {
+                        const [s0, s1, idx0] = binarySearchBracket(shuttleFrames, tSec);
+                        if (!s0) return { head: null, idx0: -1 };
+                        if (s1 && s0 !== s1 && s1.t > s0.t && (s1.t - s0.t) <= 0.08) {
+                            const jump = Math.hypot(s1.sh[0] - s0.sh[0], s1.sh[1] - s0.sh[1]);
+                            if (jump <= 220) {
+                                const alpha = Math.max(0, Math.min(1, (tSec - s0.t) / (s1.t - s0.t)));
+                                return {
+                                    head: [
+                                        lerp(s0.sh[0], s1.sh[0], alpha),
+                                        lerp(s0.sh[1], s1.sh[1], alpha),
+                                        lerp(s0.sh[2], s1.sh[2], alpha),
+                                    ],
+                                    idx0,
+                                };
+                            }
+                        }
+                        const nearest = (s1 && Math.abs(s1.t - tSec) < Math.abs(s0.t - tSec)) ? s1 : s0;
+                        return { head: Math.abs(nearest.t - tSec) <= 0.04 ? nearest.sh : null, idx0 };
+                    }
+
+                    function getVideoDrawRect(cw, ch) {
+                        const vw = telemetry.width || mediaEl.videoWidth || cw;
+                        const vh = telemetry.height || mediaEl.videoHeight || ch;
+                        const scale = Math.min(cw / vw, ch / vh);
+                        const dw = vw * scale;
+                        const dh = vh * scale;
+                        return { ox: (cw - dw) * 0.5, oy: (ch - dh) * 0.5, sx: dw / vw, sy: dh / vh, vw, vh };
+                    }
+
+                    function drawTelemetryAt(tSec) {
+                        if (!octx || !wrapper) return;
+                        const rect = wrapper.getBoundingClientRect();
+                        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                        const cw = Math.max(1, Math.round(rect.width));
+                        const ch = Math.max(1, Math.round(rect.height));
+                        if (overlayCanvas.width !== Math.round(cw * dpr) || overlayCanvas.height !== Math.round(ch * dpr)) {
+                            overlayCanvas.width = Math.round(cw * dpr);
+                            overlayCanvas.height = Math.round(ch * dpr);
+                        }
+                        octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                        octx.clearRect(0, 0, cw, ch);
+
+                        const fr = getInterpolatedPose(tSec);
+                        if (!fr) return;
+
+                        const { ox, oy, sx, sy } = getVideoDrawRect(cw, ch);
+                        const px = x => ox + x * sx;
+                        const py = y => oy + y * sy;
+
+                        // 1. Court Lines
+                        if (layerState.court && Array.isArray(telemetry.court_lines) && telemetry.court_lines.length > 0) {
+                            octx.save();
+                            telemetry.court_lines.forEach(ln => {
+                                if (!ln || !ln.p1 || !ln.p2) return;
+                                octx.beginPath();
+                                octx.moveTo(px(ln.p1[0]), py(ln.p1[1]));
+                                octx.lineTo(px(ln.p2[0]), py(ln.p2[1]));
+                                octx.strokeStyle = ln.kind === 'net' ? 'rgba(56,189,248,0.85)' : 'rgba(255,255,255,0.45)';
+                                octx.lineWidth = ln.kind === 'net' ? 2.5 : 1.5;
+                                octx.stroke();
+                            });
+                            octx.restore();
+                        }
+
+                        // 2. Interpolated Skeleton & Elbow Protractor
+                        const kp = fr.kp || [];
+                        const accent = PHASE_COL[fr.p || ''] || '#38bdf8';
+                        if (layerState.skeleton && kp.length > 16) {
+                            octx.save();
+                            octx.strokeStyle = 'rgba(220,235,245,0.45)';
+                            octx.lineWidth = 2;
+                            FULL_LINKS.forEach(([a, b]) => {
+                                if (kp[a] && kp[b] && kp[a][2] > 0.4 && kp[b][2] > 0.4) {
+                                    octx.beginPath();
+                                    octx.moveTo(px(kp[a][0]), py(kp[a][1]));
+                                    octx.lineTo(px(kp[b][0]), py(kp[b][1]));
+                                    octx.stroke();
+                                }
+                            });
+                            if (kp[15] && kp[16] && kp[15][2] > 0.4 && kp[16][2] > 0.4) {
+                                octx.strokeStyle = 'rgba(56,220,180,0.6)';
+                                octx.beginPath();
+                                octx.moveTo(px(kp[15][0]), py(kp[15][1]));
+                                octx.lineTo(px(kp[16][0]), py(kp[16][1]));
+                                octx.stroke();
+                            }
+                            octx.strokeStyle = accent;
+                            octx.lineWidth = 3;
+                            HIT_LINKS.forEach(([a, b]) => {
+                                if (kp[a] && kp[b] && kp[a][2] > 0.5 && kp[b][2] > 0.5) {
+                                    octx.beginPath();
+                                    octx.moveTo(px(kp[a][0]), py(kp[a][1]));
+                                    octx.lineTo(px(kp[b][0]), py(kp[b][1]));
+                                    octx.stroke();
+                                    [a, b].forEach(j => {
+                                        octx.beginPath();
+                                        octx.arc(px(kp[j][0]), py(kp[j][1]), 4.5, 0, Math.PI * 2);
+                                        octx.fillStyle = '#ffffff';
+                                        octx.fill();
+                                        octx.beginPath();
+                                        octx.arc(px(kp[j][0]), py(kp[j][1]), 2.8, 0, Math.PI * 2);
+                                        octx.fillStyle = accent;
+                                        octx.fill();
+                                    });
+                                }
+                            });
+                            if (kp[6] && kp[8] && kp[10] && kp[6][2] > 0.4 && kp[8][2] > 0.4 && kp[10][2] > 0.4) {
+                                const ex = px(kp[8][0]), ey = py(kp[8][1]);
+                                let a1 = Math.atan2(py(kp[6][1]) - ey, px(kp[6][0]) - ex);
+                                let a2 = Math.atan2(py(kp[10][1]) - ey, px(kp[10][0]) - ex);
+                                let diff = (a2 - a1) % (Math.PI * 2);
+                                if (diff < 0) diff += Math.PI * 2;
+                                if (diff > Math.PI) { a1 = a2; diff = Math.PI * 2 - diff; }
+                                octx.beginPath();
+                                octx.arc(ex, ey, 18, a1, a1 + diff);
+                                octx.strokeStyle = 'rgba(0,235,255,0.85)';
+                                octx.lineWidth = 2;
+                                octx.stroke();
+                                octx.font = 'bold 11px system-ui, sans-serif';
+                                octx.fillStyle = '#00f0ff';
+                                octx.fillText(`${Math.round(fr.g)}deg`, ex + 10, Math.max(16, ey - 8));
+                            }
+                            octx.restore();
+                        }
+
+                        // 3. Interpolated Shuttle Comet Tail & Reticle
+                        if (layerState.shuttle) {
+                            octx.save();
+                            const { head: shuttleHead, idx0 } = getInterpolatedShuttle(tSec);
+                            const trailPts = [];
+                            if (idx0 >= 0) {
+                                for (let k = Math.max(0, idx0 - 12); k <= idx0; k++) {
+                                    const sk = shuttleFrames[k];
+                                    if (sk && sk.t <= tSec && (tSec - sk.t) <= 0.35) {
+                                        trailPts.push(sk.sh);
+                                    }
+                                }
+                            }
+                            if (shuttleHead) trailPts.push(shuttleHead);
+                            for (let m = 1; m < trailPts.length; m++) {
+                                const p0 = trailPts[m - 1], p1 = trailPts[m];
+                                const dx = px(p1[0]) - px(p0[0]), dy = py(p1[1]) - py(p0[1]);
+                                if (Math.hypot(dx, dy) > 180) continue;
+                                const frac = m / Math.max(1, trailPts.length - 1);
+                                octx.beginPath();
+                                octx.moveTo(px(p0[0]), py(p0[1]));
+                                octx.lineTo(px(p1[0]), py(p1[1]));
+                                octx.strokeStyle = `rgba(255,${Math.round(180 + 75 * frac)},0,${0.35 + 0.6 * frac})`;
+                                octx.lineWidth = 1 + 2 * frac;
+                                octx.stroke();
+                            }
+                            if (shuttleHead) {
+                                const scx = px(shuttleHead[0]), scy = py(shuttleHead[1]), sr = Math.max(9, shuttleHead[2] * sx);
+                                octx.beginPath();
+                                octx.arc(scx, scy, sr, 0, Math.PI * 2);
+                                octx.strokeStyle = '#ffe600';
+                                octx.lineWidth = 2;
+                                octx.stroke();
+                                octx.beginPath();
+                                octx.arc(scx, scy, 2.5, 0, Math.PI * 2);
+                                octx.fillStyle = '#ff8c00';
+                                octx.fill();
+                                if (kp[10] && kp[10][2] > 0.4) {
+                                    const wx = px(kp[10][0]), wy = py(kp[10][1]);
+                                    const distPx = Math.hypot(shuttleHead[0] - kp[10][0], shuttleHead[1] - kp[10][1]);
+                                    if (distPx < 280) {
+                                        octx.beginPath();
+                                        octx.moveTo(wx, wy);
+                                        octx.lineTo(scx, scy);
+                                        octx.strokeStyle = 'rgba(255,185,0,0.8)';
+                                        octx.lineWidth = 1;
+                                        octx.stroke();
+                                    }
+                                }
+                            }
+                            octx.restore();
+                        }
+
+                        // 4. Frosted Broadcast HUD Card (with interpolated angles & footwork)
+                        if (layerState.hud) {
+                            octx.save();
+                            const phaseText = (fr.p || 'TRACKING').replace('_', '-').toUpperCase();
+                            const pTag = telemetry.pose_backend || '2D';
+                            const statusStr = fr.ok ? 'IN ZONE' : 'ADJUST';
+                            const tgt = telemetry.targets && telemetry.targets[fr.p || 'hit'];
+                            const tgtStr = Number.isFinite(tgt) ? ` (tgt ${Math.round(tgt)})` : '';
+                            const lines = [
+                                { text: `${phaseText} [${pTag}]  |  ${statusStr}`, col: fr.ok ? accent : '#bae6fd' },
+                                { text: `Elbow: ${fr.g.toFixed(1)} deg${tgtStr}  |  Shoulder: ${fr.s.toFixed(1)} deg`, col: '#f8fafc' },
+                            ];
+                            if (Array.isArray(fr.b) && fr.b[0] != null && fr.b[1] != null && fr.b[2] != null) {
+                                lines.push({
+                                    text: `Stance: ${Number(fr.b[0]).toFixed(2)}m  |  Knees: ${Math.round(fr.b[1])}/${Math.round(fr.b[2])} deg  |  Twist: ${Number(fr.b[3] || 0).toFixed(1)} deg`,
+                                    col: '#a7f3d0',
+                                });
+                            }
+                            if (layerState.court && Array.isArray(fr.cp) && fr.cp[0] != null) {
+                                lines.push({
+                                    text: `Court: (${Number(fr.cp[0]).toFixed(2)}m, ${Number(fr.cp[1]).toFixed(2)}m) ${fr.cp[2] || ''}`,
+                                    col: '#fde68a',
+                                });
+                            }
+                            octx.font = '600 11.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+                            const maxTextW = Math.max(...lines.map(l => octx.measureText(l.text).width));
+                            const bx = 10, by = 10, padX = 12, lineH = 18;
+                            const bw = Math.min(cw - 20, maxTextW + padX * 2 + 6);
+                            const bh = lines.length * lineH + 10;
+                            octx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+                            octx.fillRect(bx, by, bw, bh);
+                            octx.fillStyle = accent;
+                            octx.fillRect(bx, by, 4, bh);
+                            octx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+                            octx.lineWidth = 1;
+                            octx.strokeRect(bx, by, bw, bh);
+                            lines.forEach((l, li) => {
+                                octx.fillStyle = l.col;
+                                octx.fillText(l.text, bx + 11, by + 16 + li * lineH);
+                            });
+                            octx.restore();
+                        }
+                    }
+
+                    // Silky-smooth display-rate interpolation loop during playback / slow-motion
+                    let rafId = null;
+                    function playbackTick() {
+                        if (mediaEl.paused || mediaEl.ended) {
+                            rafId = null;
+                            return;
+                        }
+                        drawTelemetryAt(mediaEl.currentTime || 0);
+                        rafId = requestAnimationFrame(playbackTick);
+                    }
+                    mediaEl.addEventListener('play', () => {
+                        if (rafId === null) rafId = requestAnimationFrame(playbackTick);
+                    });
+                    mediaEl.addEventListener('pause', () => {
+                        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+                        drawTelemetryAt(mediaEl.currentTime || 0);
+                    });
+                    mediaEl.addEventListener('ended', () => {
+                        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
+                        drawTelemetryAt(mediaEl.currentTime || 0);
+                    });
+
+                    function scheduleVideoFrame() {
+                        if (typeof mediaEl.requestVideoFrameCallback === 'function') {
+                            mediaEl.requestVideoFrameCallback((_now, meta) => {
+                                drawTelemetryAt(meta && Number.isFinite(meta.mediaTime) ? meta.mediaTime : (mediaEl.currentTime || 0));
+                                scheduleVideoFrame();
+                            });
+                        }
+                    }
+                    scheduleVideoFrame();
+                    mediaEl.addEventListener('timeupdate', () => drawTelemetryAt(mediaEl.currentTime || 0));
+                    mediaEl.addEventListener('seeked', () => drawTelemetryAt(mediaEl.currentTime || 0));
+                    mediaEl.addEventListener('loadedmetadata', () => drawTelemetryAt(mediaEl.currentTime || 0));
+                    window.addEventListener('resize', () => drawTelemetryAt(mediaEl.currentTime || 0));
+                    document.addEventListener('fullscreenchange', () => setTimeout(() => drawTelemetryAt(mediaEl.currentTime || 0), 80));
+                    if (typeof ResizeObserver === 'function' && wrapper) {
+                        new ResizeObserver(() => drawTelemetryAt(mediaEl.currentTime || 0)).observe(wrapper);
+                    }
+                    setTimeout(() => drawTelemetryAt(mediaEl.currentTime || 0), 120);
+                }
+            }
         }
     });
 </script>
+{% endif %}
+{% if analysis.is_analyzed %}
+{% if analysis.analysis_summary.court_world_3d %}{{ analysis.analysis_summary.court_world_3d|json_script:"court-world-json" }}{% endif %}
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        const toggleBtn = document.getElementById('toggleCalibrationBtn');
+        const panel = document.getElementById('calibrationPanel');
+        const autoBtn = document.getElementById('autoDetectCourtBtn');
+        const resetBtn = document.getElementById('resetCalibrationBtn');
+        const saveBtn = document.getElementById('saveCalibrationBtn');
+        const hint = document.getElementById('calibrationHint');
+        const pointsList = document.getElementById('calibrationPointsList');
+        const regionSelect = document.getElementById('courtRegionSelect');
+        const statusBadge = document.getElementById('calibrationStatusBadge');
+        const canvas = document.getElementById('calibrationCanvas');
+        const ctx = canvas ? canvas.getContext('2d') : null;
+        let selectedPoints = [];
+        let extrapolatedLines = [];
+        let frameImg = null;
+
+        const PRESET_PROMPTS = {
+            left_rear_to_net: [
+                'Back-Left Outer Corner (far sideline & back line)',
+                'Left Net Post Base on Floor (0m, 6.70m)',
+                'Short Service Center T (center line & front service line)',
+                'Back Boundary Center T (center line & back line)'
+            ],
+            right_rear_to_net: [
+                'Back-Right Outer Corner (far sideline & back line)',
+                'Right Net Post Base on Floor (6.10m, 6.70m)',
+                'Short Service Center T (center line & front service line)',
+                'Back Boundary Center T (center line & back line)'
+            ],
+            full: [
+                'Far-Left Outer Corner',
+                'Far-Right Outer Corner',
+                'Near-Right Outer Corner',
+                'Near-Left Outer Corner'
+            ],
+            half: [
+                'Far-Left Outer Corner',
+                'Far-Right Outer Corner',
+                'Right Net Post Base',
+                'Left Net Post Base'
+            ]
+        };
+
+        function getStepPrompts() {
+            return PRESET_PROMPTS[regionSelect ? regionSelect.value : 'full'] || PRESET_PROMPTS.full;
+        }
+
+        function updateCalibrationHint() {
+            if (!hint || !pointsList) return;
+            const steps = getStepPrompts();
+            const n = selectedPoints.length;
+            if (n < 4) {
+                hint.textContent = `Click ${n + 1}/4: ${steps[n]}`;
+                pointsList.textContent = `Points selected: ${n} / 4`;
+                if (saveBtn) saveBtn.disabled = true;
+            } else {
+                hint.textContent = '4 landmarks selected! Click "Save & Extrapolate Court" to solve full 6.10m × 13.40m court geometry.';
+                pointsList.textContent = `Points: ${selectedPoints.map((p, i) => `#${i + 1}(${Math.round(p[0])},${Math.round(p[1])})`).join(' · ')}`;
+                if (saveBtn) saveBtn.disabled = false;
+            }
+        }
+
+        function drawCalibrationCanvas() {
+            if (!canvas || !ctx || !frameImg) return;
+            canvas.width = frameImg.naturalWidth || frameImg.width;
+            canvas.height = frameImg.naturalHeight || frameImg.height;
+            ctx.drawImage(frameImg, 0, 0);
+
+            if (Array.isArray(extrapolatedLines) && extrapolatedLines.length) {
+                extrapolatedLines.forEach(ln => {
+                    ctx.beginPath();
+                    ctx.moveTo(ln.x1, ln.y1);
+                    ctx.lineTo(ln.x2, ln.y2);
+                    ctx.strokeStyle = ln.kind === 'net' ? '#38bdf8' : (ln.kind === 'outer' ? '#facc15' : 'rgba(255,255,255,0.75)');
+                    ctx.lineWidth = ln.kind === 'net' ? 4 : 2;
+                    ctx.stroke();
+                });
+            }
+
+            selectedPoints.forEach((pt, idx) => {
+                ctx.beginPath();
+                ctx.arc(pt[0], pt[1], 10, 0, Math.PI * 2);
+                ctx.fillStyle = '#22c55e';
+                ctx.fill();
+                ctx.lineWidth = 3;
+                ctx.strokeStyle = '#ffffff';
+                ctx.stroke();
+                ctx.fillStyle = '#0f172a';
+                ctx.font = 'bold 12px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(String(idx + 1), pt[0], pt[1]);
+            });
+        }
+
+        function loadCalibrationFrame() {
+            if (!canvas || frameImg) return;
+            const img = new Image();
+            img.onload = function() {
+                frameImg = img;
+                drawCalibrationCanvas();
+            };
+            img.src = "{% url 'analyzer:analysis_first_frame' analysis.id %}";
+        }
+
+        function renderCourtMarkers(courtWorldData) {
+            const markersGroup = document.getElementById('courtMarkers');
+            if (!markersGroup || !courtWorldData || !courtWorldData.court_dimensions_m) return;
+            markersGroup.innerHTML = '';
+            const wM = courtWorldData.court_dimensions_m[0] || 6.10;
+            const lM = courtWorldData.court_dimensions_m[1] || 13.40;
+            const svgNs = "http://www.w3.org/2000/svg";
+            const toSvgX = (xm) => Math.max(4, Math.min(301, (xm / wM) * 305));
+            const toSvgY = (ym) => Math.max(4, Math.min(666, (ym / lM) * 670));
+
+            if (Array.isArray(courtWorldData.player_trail) && courtWorldData.player_trail.length > 1) {
+                const ptsStr = courtWorldData.player_trail
+                    .map(p => `${toSvgX(p.x_m).toFixed(1)},${toSvgY(p.y_m).toFixed(1)}`)
+                    .join(' ');
+                const poly = document.createElementNS(svgNs, 'polyline');
+                poly.setAttribute('points', ptsStr);
+                poly.setAttribute('fill', 'none');
+                poly.setAttribute('stroke', '#38bdf8');
+                poly.setAttribute('stroke-width', '3');
+                poly.setAttribute('stroke-linecap', 'round');
+                markersGroup.appendChild(poly);
+            }
+
+            const phaseColors = { pre_hit: '#22c55e', hit: '#ef4444', follow_through: '#facc15' };
+            const phases = courtWorldData.phase_positions || {};
+            Object.entries(phases).forEach(([phase, pos]) => {
+                if (!pos || typeof pos.x_m !== 'number' || typeof pos.y_m !== 'number') return;
+                const cx = toSvgX(pos.x_m);
+                const cy = toSvgY(pos.y_m);
+                const circle = document.createElementNS(svgNs, 'circle');
+                circle.setAttribute('cx', cx.toFixed(1));
+                circle.setAttribute('cy', cy.toFixed(1));
+                circle.setAttribute('r', '7');
+                circle.setAttribute('fill', phaseColors[phase] || '#ffffff');
+                circle.setAttribute('stroke', '#0f172a');
+                circle.setAttribute('stroke-width', '2');
+                markersGroup.appendChild(circle);
+            });
+        }
+
+        const courtWorldEl = document.getElementById('court-world-json');
+        if (courtWorldEl) {
+            try {
+                const courtWorldParsed = JSON.parse(courtWorldEl.textContent);
+                if (courtWorldParsed) renderCourtMarkers(courtWorldParsed);
+            } catch (err) {
+                console.warn('Invalid court world JSON');
+            }
+        }
+
+        if (canvas) {
+            canvas.addEventListener('click', function(ev) {
+                if (!frameImg || selectedPoints.length >= 4) return;
+                const rect = canvas.getBoundingClientRect();
+                const x = ((ev.clientX - rect.left) / rect.width) * canvas.width;
+                const y = ((ev.clientY - rect.top) / rect.height) * canvas.height;
+                selectedPoints.push([Math.round(x * 10) / 10, Math.round(y * 10) / 10]);
+                extrapolatedLines = [];
+                updateCalibrationHint();
+                drawCalibrationCanvas();
+            });
+        }
+
+        if (regionSelect) {
+            regionSelect.addEventListener('change', updateCalibrationHint);
+        }
+
+        if (resetBtn) {
+            resetBtn.addEventListener('click', function() {
+                selectedPoints = [];
+                extrapolatedLines = [];
+                updateCalibrationHint();
+                drawCalibrationCanvas();
+            });
+        }
+
+        if (toggleBtn && panel) {
+            toggleBtn.addEventListener('click', function() {
+                const opening = panel.style.display === 'none';
+                panel.style.display = opening ? 'block' : 'none';
+                if (opening) {
+                    loadCalibrationFrame();
+                    updateCalibrationHint();
+                }
+            });
+        }
+
+        if (autoBtn) {
+            autoBtn.addEventListener('click', function() {
+                hint.textContent = 'Scanning static floor lines & net post...';
+                fetch("{% url 'analyzer:detect_court' analysis.id %}")
+                    .then(r => r.json())
+                    .then(data => {
+                        if (data.preset && regionSelect) {
+                            regionSelect.value = data.preset;
+                        }
+                        if (data.detected && Array.isArray(data.corners) && data.corners.length === 4) {
+                            selectedPoints = data.corners;
+                            updateCalibrationHint();
+                            drawCalibrationCanvas();
+                        } else {
+                            hint.textContent = 'Auto-detect was uncertain on this angle. Click the 4 floor landmarks manually on the preview above.';
+                            updateCalibrationHint();
+                        }
+                    })
+                    .catch(() => {
+                        hint.textContent = 'Error detecting court.';
+                    });
+            });
+        }
+
+        if (saveBtn) {
+            saveBtn.addEventListener('click', function() {
+                fetch("{% url 'analyzer:save_court_calibration' analysis.id %}", {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': getCsrfToken()
+                    },
+                    body: JSON.stringify({
+                        points: selectedPoints,
+                        court_region: regionSelect.value
+                    })
+                })
+                .then(r => r.json())
+                .then(data => {
+                    if (data.status === 'ok') {
+                        statusBadge.className = 'badge bg-info';
+                        statusBadge.textContent = 'Calibrated';
+                        hint.textContent = 'Full 6.10m × 13.40m court homography saved & extrapolated!';
+                        extrapolatedLines = data.extrapolated_lines || [];
+                        drawCalibrationCanvas();
+                        if (data.court_world_3d) {
+                            renderCourtMarkers(data.court_world_3d);
+                        }
+                    } else {
+                        hint.textContent = data.message || 'Invalid calibration points.';
+                    }
+                });
+            });
+        }
+    });
+</script>
+{% endif %}
 {% endblock %}

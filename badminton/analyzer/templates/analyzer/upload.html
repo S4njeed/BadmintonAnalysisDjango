@@ -30,11 +30,11 @@
                     
                     <div class="mb-4">
                         <label class="form-label">
-                            <i class="fas fa-crosshairs me-2"></i>Shot Type
+                            <i class="fas fa-crosshairs me-2"></i>Analysis / Shot Mode
                         </label>
                         <div class="row">
                             {% for radio in form.shot_type %}
-                                <div class="col-md-4 mb-2">
+                                <div class="col-md-6 mb-2">
                                     <div class="form-check">
                                         {{ radio.tag }}
                                         <label class="form-check-label" for="{{ radio.id_for_label }}">
@@ -84,9 +84,52 @@
                                         Leave empty for auto-detection. Specify if known (e.g., 30, 60, 120).
                                     </div>
                                 </div>
+
+                                <hr class="my-3">
+
+                                <div class="form-check form-switch mb-2">
+                                    {{ form.enable_3d_court_world }}
+                                    <label class="form-check-label fw-semibold" for="{{ form.enable_3d_court_world.id_for_label }}">
+                                        Enable 3D Court World Positioning (White Court Lines)
+                                    </label>
+                                    <div class="form-text text-muted">
+                                        Optional: uses initial frames and white court lines to build a metric 3D court scene for exact player positioning. Leave off for faster shot-only analysis.
+                                    </div>
+                                </div>
+
+                                <div id="uploadCourtRegionGroup" class="mt-2" style="display: none;">
+                                    <label for="{{ form.court_region.id_for_label }}" class="form-label small fw-semibold">
+                                        Visible Court Region
+                                    </label>
+                                    {{ form.court_region }}
+                                </div>
                             </div>
                         </div>
                     </div>
+
+                    <script>
+                        document.addEventListener('DOMContentLoaded', function() {
+                            const toggle = document.getElementById('{{ form.enable_3d_court_world.id_for_label }}');
+                            const regionGroup = document.getElementById('uploadCourtRegionGroup');
+                            const advCollapse = document.getElementById('advancedOptions');
+                            if (toggle && regionGroup) {
+                                const sync = () => { regionGroup.style.display = toggle.checked ? 'block' : 'none'; };
+                                sync();
+                                toggle.addEventListener('change', sync);
+                            }
+                            document.querySelectorAll('input[name="{{ form.shot_type.html_name }}"]').forEach(radio => {
+                                radio.addEventListener('change', () => {
+                                    if (radio.checked && radio.value === 'game_analysis' && toggle) {
+                                        toggle.checked = true;
+                                        toggle.dispatchEvent(new Event('change'));
+                                        if (advCollapse && !advCollapse.classList.contains('show')) {
+                                            advCollapse.classList.add('show');
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                    </script>
                     
                     <div class="alert alert-info" role="alert">
                         <h5 class="alert-heading">
