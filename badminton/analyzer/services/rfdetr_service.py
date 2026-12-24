@@ -88,11 +88,12 @@ class RFDETRPersonDetector:
 
     def __init__(self, weights_path: Optional[str] = None, device: Optional[str] = None):
         self.device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
-        self.weights_path = weights_path or _ensure_rfdetr_nano_weights(_models_dir())
+        self.weights_path = weights_path
         self.model = None
         self.is_ready = False
         self.backend_name = 'RF-DETR Nano (person)'
         try:
+            self.weights_path = weights_path or _ensure_rfdetr_nano_weights(_models_dir())
             self.model = _get_cached_rfdetr_nano(self.weights_path, self.device)
             self.is_ready = True
             print(f"[RFDETR] Loaded person detector from {self.weights_path} on {self.device}")

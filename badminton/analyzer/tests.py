@@ -141,10 +141,10 @@ class BadmintonVideoTrackerLogicTests(TestCase):
         self.assertTrue(hasattr(tracker_instance, 'KEYPOINTS'))
         max_keypoint_index = max(tracker_instance.KEYPOINTS.values())
 
-        valid_kp_data = torch.tensor([create_mock_keypoints(max_keypoint_index + 1)], dtype=torch.float32)
+        valid_kp_data = torch.from_numpy(np.asarray([create_mock_keypoints(max_keypoint_index + 1)], dtype=np.float32))
         self.assertTrue(tracker_instance.validate_keypoints(valid_kp_data))
 
-        invalid_kp_data_size = torch.tensor([create_mock_keypoints(max_keypoint_index)], dtype=torch.float32)
+        invalid_kp_data_size = torch.from_numpy(np.asarray([create_mock_keypoints(max_keypoint_index)], dtype=np.float32))
         self.assertFalse(tracker_instance.validate_keypoints(invalid_kp_data_size))
 
         empty_kp_data = torch.empty((0, max_keypoint_index + 1, 3), dtype=torch.float32)
@@ -152,12 +152,12 @@ class BadmintonVideoTrackerLogicTests(TestCase):
 
     def test_w3_update_tracked_player(self):
         tracker_instance = self._make_tracker(use_instanthmr=False)
-        mock_kp_data_p1_high_conf = torch.tensor([create_mock_keypoints(17, confidence=0.9)], dtype=torch.float32)
-        mock_kp_data_p1_low_conf = torch.tensor([create_mock_keypoints(17, confidence=0.3)], dtype=torch.float32)
-        mock_kp_data_multi_player = torch.tensor([
+        mock_kp_data_p1_high_conf = torch.from_numpy(np.asarray([create_mock_keypoints(17, confidence=0.9)], dtype=np.float32))
+        mock_kp_data_p1_low_conf = torch.from_numpy(np.asarray([create_mock_keypoints(17, confidence=0.3)], dtype=np.float32))
+        mock_kp_data_multi_player = torch.from_numpy(np.asarray([
             create_mock_keypoints(17, confidence=0.6),
             create_mock_keypoints(17, confidence=0.9),
-        ], dtype=torch.float32)
+        ], dtype=np.float32))
         mock_kp_data_no_player = torch.empty((0, 17, 3), dtype=torch.float32)
 
         tracker_instance.tracked_id = None

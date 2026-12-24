@@ -164,6 +164,7 @@ class CourtWorldAndWhiteLineTests(SimpleTestCase):
         self.assertIsNotNone(floor)
 
         with mock.patch("analyzer.services.badminton_pose_estimator.RFDETRPersonDetector"), \
+             mock.patch("analyzer.services.badminton_pose_estimator.TrackNetV6Tracker"), \
              mock.patch("analyzer.services.badminton_pose_estimator.RFDETRShuttleDetector"):
             tracker = BadmintonVideoTracker(
                 use_instanthmr=False,
@@ -211,6 +212,7 @@ class ShuttlePhysicsTests(SimpleTestCase):
         import torch
 
         with mock.patch("analyzer.services.badminton_pose_estimator.RFDETRPersonDetector"), \
+             mock.patch("analyzer.services.badminton_pose_estimator.TrackNetV6Tracker"), \
              mock.patch("analyzer.services.badminton_pose_estimator.RFDETRShuttleDetector"):
             tracker = BadmintonVideoTracker(use_instanthmr=False)
         tracker.video_fps = 240.0
@@ -744,7 +746,10 @@ class LeftHandedSupportTests(TestCase):
         import torch
         from analyzer.services.badminton_pose_estimator import BadmintonVideoTracker
 
-        tracker = BadmintonVideoTracker(target_shot_type="smash", use_instanthmr=False, dominant_hand="left")
+        with mock.patch("analyzer.services.badminton_pose_estimator.RFDETRPersonDetector"), \
+             mock.patch("analyzer.services.badminton_pose_estimator.TrackNetV6Tracker"), \
+             mock.patch("analyzer.services.badminton_pose_estimator.RFDETRShuttleDetector"):
+            tracker = BadmintonVideoTracker(target_shot_type="smash", use_instanthmr=False, dominant_hand="left")
         self.assertEqual(tracker.dominant_hand, "left")
         self.assertEqual(tracker._arm_indices(), (5, 7, 9))
         self.assertEqual(tracker._hitting_connections(), [(6, 5), (5, 7), (7, 9)])
@@ -785,7 +790,10 @@ class LeftHandedSupportTests(TestCase):
         import torch
         from analyzer.services.badminton_pose_estimator import BadmintonVideoTracker
 
-        tracker = BadmintonVideoTracker(target_shot_type="smash", use_instanthmr=False, dominant_hand="auto")
+        with mock.patch("analyzer.services.badminton_pose_estimator.RFDETRPersonDetector"), \
+             mock.patch("analyzer.services.badminton_pose_estimator.TrackNetV6Tracker"), \
+             mock.patch("analyzer.services.badminton_pose_estimator.RFDETRShuttleDetector"):
+            tracker = BadmintonVideoTracker(target_shot_type="smash", use_instanthmr=False, dominant_hand="auto")
         frame = np.zeros((540, 960, 3), dtype=np.uint8)
         tracker._video_size = (960, 540)
         tracker.tracked_id = 0

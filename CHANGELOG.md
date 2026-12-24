@@ -10,6 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.5.2] - 2026-12-24
+
+### Fixed
+- **CI graceful detector degradation (`rfdetr_service.py`):** Moved `RFDETRPersonDetector.__init__()` weight resolution inside its `try`/`except` block so environments without `rfdetr` or local weights (such as GitHub Actions CI) cleanly mark `is_ready = False` instead of raising `ModuleNotFoundError`.
+- **Unmocked unit tests (`test_upgrades.py`):** Mocked `RFDETRPersonDetector`, `TrackNetV6Tracker`, and `RFDETRShuttleDetector` across `CourtWorldAndWhiteLineTests`, `ShuttlePhysicsTests`, and `LeftHandedSupportTests` so the suite runs reliably in offline/CPU CI.
+- **Test log warning cleanup (`tests.py`):** Converted numpy keypoint arrays via `torch.from_numpy(np.asarray(..., dtype=np.float32))` to eliminate slow-tensor-creation `UserWarning` noise.
+
+---
+
 ## [2.5.1] - 2026-12-24
 
 ### Fixed
@@ -269,7 +278,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.1...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.2...HEAD
+[2.5.2]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.1...v2.5.2
 [2.5.1]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.3.0...v2.4.0
