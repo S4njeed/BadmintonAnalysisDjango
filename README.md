@@ -2,7 +2,7 @@
 
 A Django web application for 3D badminton biomechanics, shuttlecock trajectory tracking, optional BWF court calibration, and local multimodal AI coaching.
 
-> Full version history (`v0.1.0` → `v2.8.0`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
+> Full version history (`v0.1.0` → `v2.9.0`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
 
@@ -37,7 +37,7 @@ A Django web application for 3D badminton biomechanics, shuttlecock trajectory t
 | **Analysis #8 End-to-End Runtime** | `~125s` | **`19.15s` cold / `7.23s` warm** | **`~17.3×` faster** |
 | **Media Storage (`badminton/media/`)** | `308.68 MiB` (`234` files) | **`47.76 MiB` (`43` files)** *(post-cleanup)* | **`-84.5%`** |
 | **Security Deploy Check (`DEBUG=False`)** | `12` vulnerabilities | **`0` warnings** | Hardened |
-| **Automated Verification Suite** | — | **`80 / 80` passed** *(incl. legacy `tests.py`)* | Passing |
+| **Automated Verification Suite** | — | **`82 / 82` passed** *(incl. legacy `tests.py`)* | Passing |
 
 Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG.md](CHANGELOG.md#200---2026-12-24)**.
 
@@ -124,7 +124,20 @@ python manage.py runserver
 
 Open `http://127.0.0.1:8000/` in your browser.
 
-### 3. Optional Temporary Exposure with Ngrok
+### 3. Production Deployment (Docker Compose + External Worker)
+Run Gunicorn + WhiteNoise (`web`) alongside a dedicated `AnalysisJob` worker (`worker`) sharing SQLite, media, and model volumes:
+
+```bash
+export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+docker compose up --build -d
+```
+
+For manual non-Docker deployments, set `ANALYSIS_WORKER_MODE=external` and start:
+```bash
+python badminton/manage.py run_analysis_worker --poll-interval 1.0
+```
+
+### 4. Optional Temporary Exposure with Ngrok
 Do **not** hardcode Ngrok domains in `settings.py`. Instead, run `ngrok http 8000` and add the generated host to `badminton/.env`:
 
 ```env

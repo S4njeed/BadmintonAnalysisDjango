@@ -1,0 +1,44 @@
+services:
+  web:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DJANGO_DEBUG: "False"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:-change-me-in-production}"
+      DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}"
+      DJANGO_CSRF_TRUSTED_ORIGINS: "${DJANGO_CSRF_TRUSTED_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}"
+      DJANGO_SQLITE_PATH: "/data/db.sqlite3"
+      DJANGO_BEHIND_PROXY: "${DJANGO_BEHIND_PROXY:-False}"
+      ANALYSIS_WORKER_MODE: "external"
+      LLAMA_SERVER_URL: "${LLAMA_SERVER_URL:-http://host.docker.internal:8080/v1/chat/completions}"
+      LLAMA_API_KEY: "${LLAMA_API_KEY:-}"
+    volumes:
+      - db_data:/data
+      - ./badminton/media:/app/badminton/media
+      - ./badminton/models:/app/badminton/models
+    command: >
+      sh -c "python badminton/manage.py migrate --noinput &&
+             gunicorn badminton.wsgi:application --chdir badminton --bind 0.0.0.0:8000 --workers 2 --timeout 120"
+    restart: unless-stopped
+
+  worker:
+    build: .
+    environment:
+      DJANGO_DEBUG: "False"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:-change-me-in-production}"
+      DJANGO_SQLITE_PATH: "/data/db.sqlite3"
+      ANALYSIS_WORKER_MODE: "external"
+      LLAMA_SERVER_URL: "${LLAMA_SERVER_URL:-http://host.docker.internal:8080/v1/chat/completions}"
+      LLAMA_API_KEY: "${LLAMA_API_KEY:-}"
+    volumes:
+      - db_data:/data
+      - ./badminton/media:/app/badminton/media
+      - ./badminton/models:/app/badminton/models
+    command: python badminton/manage.py run_analysis_worker --poll-interval 1.0
+    depends_on:
+      - web
+    restart: unless-stopped
+
+volumes:
+  db_data:

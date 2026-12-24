@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.1/ref/settings/
 """
 
+import importlib.util
 import os
 import secrets
 from pathlib import Path
@@ -81,6 +82,11 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "analyzer.middleware.SecurityHeadersMiddleware",
 ]
+try:
+    if importlib.util.find_spec("whitenoise") is not None:
+        MIDDLEWARE.insert(1, "whitenoise.middleware.WhiteNoiseMiddleware")
+except (ImportError, ValueError):
+    pass
 
 ROOT_URLCONF = "badminton.urls"
 
@@ -109,7 +115,7 @@ WSGI_APPLICATION = "badminton.wsgi.application"
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
+        "NAME": os.environ.get("DJANGO_SQLITE_PATH") or (BASE_DIR / "db.sqlite3"),
     }
 }
 
@@ -174,6 +180,9 @@ CSRF_COOKIE_SAMESITE = 'Lax'
 X_FRAME_OPTIONS = 'DENY'
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
+
+if os.environ.get("DJANGO_BEHIND_PROXY", "False").strip().lower() in ("1", "true", "yes"):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 if not DEBUG:
     SECURE_SSL_REDIRECT = True

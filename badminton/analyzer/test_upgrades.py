@@ -1463,3 +1463,73 @@ class RallyLensMultiStrokeTests(TestCase):
         self.assertIn(b"Rally Stroke Timeline", res.content)
         self.assertIn(b"rally-analysis-json", res.content)
         self.assertIn(b"Strokes: 2", res.content)
+
+
+class ExternalWorkerAndProductionTests(TestCase):
+    def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
+
+    def test_external_worker_mode_queues_job_without_inline_thread(self):
+        from django.contrib.auth.models import User
+        from analyzer.models import AnalysisJob
+
+        user = User.objects.create_user(username="worker_u", password="StrongTestPassword!99")
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("w.mp4", mp4, content_type="video/mp4"),
+            shot_type="smash",
+        )
+        self.client.force_login(user)
+
+        with mock.patch.dict(os.environ, {"ANALYSIS_WORKER_MODE": "external"}), \
+             mock.patch("analyzer.views.ANALYSIS_EXECUTOR.submit") as mock_submit:
+            res = self.client.post(
+                reverse("analyzer:start_analysis", args=[obj.id]),
+                data=json.dumps({}),
+                content_type="application/json",
+            )
+            self.assertEqual(res.status_code, 200)
+            body = res.json()
+            self.assertEqual(body["status"], "started")
+            self.assertEqual(body["worker_mode"], "external")
+            mock_submit.assert_not_called()
+
+        job = AnalysisJob.objects.get(pk=body["job_id"])
+        self.assertEqual(job.status, "queued")
+
+    def test_run_analysis_worker_once_completes_queued_job(self):
+        from io import StringIO
+        from django.contrib.auth.models import User
+        from django.core.management import call_command
+        from analyzer.models import AnalysisJob
+
+        user = User.objects.create_user(username="worker_run_u", password="StrongTestPassword!99")
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("wr.mp4", mp4, content_type="video/mp4"),
+            shot_type="smash",
+        )
+        job = AnalysisJob.objects.create(
+            analysis=obj,
+            status="queued",
+            progress=0,
+            message="Queued",
+        )
+
+        out = StringIO()
+        with mock.patch("analyzer.management.commands.run_analysis_worker.DjangoVideoAnalysisApp") as MockApp:
+            MockApp.return_value.analyze_video.return_value = {"status": "complete"}
+            call_command("run_analysis_worker", "--once", stdout=out)
+            MockApp.return_value.analyze_video.assert_called_once_with(defer_ai_feedback=False)
+
+        job.refresh_from_db()
+        self.assertEqual(job.status, "completed")
+        self.assertEqual(job.progress, 100)

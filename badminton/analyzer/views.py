@@ -265,6 +265,21 @@ def start_analysis(request, analysis_id):
         for storage, old_name in old_files_to_cleanup:
             safe_delete_unreferenced_file(storage, old_name, exclude_pk=analysis.pk)
     
+    worker_mode = os.environ.get('ANALYSIS_WORKER_MODE', 'inline').strip().lower()
+    if worker_mode == 'external':
+        job = AnalysisJob.objects.create(
+            analysis=analysis,
+            status='queued',
+            progress=0,
+            message='Queued for background worker...',
+        )
+        return JsonResponse({
+            'status': 'started',
+            'job_id': job.id,
+            'worker_mode': 'external',
+            'message': 'Analysis queued for background worker',
+        })
+
     # Create DB-persisted job record & live handle
     job = AnalysisJob.objects.create(
         analysis=analysis,

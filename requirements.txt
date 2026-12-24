@@ -13,3 +13,5 @@ scipy
 scikit-learn
 hotcoco
 av
+gunicorn
+whitenoise

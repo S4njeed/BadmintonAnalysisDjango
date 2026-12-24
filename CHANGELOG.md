@@ -10,6 +10,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.9.0] - 2026-12-24
+
+### Added
+- **Dedicated background worker (`run_analysis_worker.py`):** Management command draining DB-persisted queued `AnalysisJob` records atomically (`--once`, `--poll-interval`), with progress/stop callbacks and graceful `SIGINT`/`SIGTERM` shutdown.
+- **External worker mode (`views.py`):** Setting `ANALYSIS_WORKER_MODE=external` queues `AnalysisJob(status='queued')` in `start_analysis` instead of spawning an in-process thread (default `inline` preserves single-process dev server behavior).
+- **Turnkey Docker deployment (`Dockerfile`, `docker-compose.yml`, `.dockerignore`):** Non-root Python 3.12 + FFmpeg container running Gunicorn (`web`) + `run_analysis_worker` (`worker`) over shared `data`, `media`, and `models` volumes.
+- **Production settings (`settings.py`, `requirements.txt`):** Added `gunicorn` and `whitenoise`, conditional `WhiteNoiseMiddleware` registration (stays optional in minimal CI), `DJANGO_SQLITE_PATH`, and `DJANGO_BEHIND_PROXY` (`SECURE_PROXY_SSL_HEADER`).
+- **Tests:** Added `ExternalWorkerAndProductionTests` in `test_upgrades.py`.
+
+---
+
 ## [2.8.0] - 2026-12-24
 
 ### Added
@@ -324,7 +335,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.8.0...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.9.0...HEAD
+[2.9.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.2...v2.6.0

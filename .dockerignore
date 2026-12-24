@@ -1,0 +1,15 @@
+.git
+.github
+.gitignore
+badminton/.env
+badminton/db.sqlite3
+badminton/media
+badminton/staticfiles
+badminton/llm/models
+badminton/training/datasets
+badminton/training/runs
+**/__pycache__
+**/*.pyc
+*.log
+.vscode
+.idea
