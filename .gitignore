@@ -9,3 +9,17 @@ badminton/analyzer/test_blackbox.py
 badminton/analyzer/test_whitebox.py
 auth
 auth.pub
+.env
+badminton/.env
+*.env.local
+badminton/models/
+badminton/llm/
+badminton/training/datasets/
+badminton/training/runs/
+badminton/tracknetv6/assets/
+badminton/tracknetv6/TrackNet-main/prediciton/
+runs/
+*.pt
+*.pth
+*.onnx
+*.gguf
