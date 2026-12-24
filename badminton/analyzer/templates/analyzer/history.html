@@ -14,8 +14,13 @@
 </div>
 
 <div class="card">
-    <div class="card-header bg-primary text-white">
+    <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center">
         <h2 class="h5 mb-0">Your Analyses</h2>
+        {% if analyses %}
+        <button type="button" id="compareSelectedBtn" class="btn btn-sm btn-light" data-compare-url="{% url 'analyzer:compare_analyses' %}" disabled>
+            <i class="fas fa-columns me-1"></i>Compare Selected (<span id="compareCount">0</span>/2)
+        </button>
+        {% endif %}
     </div>
     <div class="card-body">
         {% if analyses %}
@@ -23,6 +28,7 @@
                 <table class="table table-hover">
                     <thead>
                         <tr>
+                            <th style="width: 36px;"></th>
                             <th>ID</th>
                             <th>Date</th>
                             <th>Shot Type</th>
@@ -33,6 +39,11 @@
                     <tbody>
                         {% for analysis in analyses %}
                             <tr>
+                                <td>
+                                    {% if analysis.is_analyzed %}
+                                    <input type="checkbox" class="form-check-input compare-checkbox" value="{{ analysis.id }}" aria-label="Select analysis {{ analysis.id }} for comparison">
+                                    {% endif %}
+                                </td>
                                 <td>{{ analysis.id }}</td>
                                 <td>{{ analysis.created_at|date:"M d, Y - H:i" }}</td>
                                 <td>{{ analysis.get_shot_type_display }}</td>
@@ -85,5 +96,29 @@
             <i class="fas fa-upload me-2"></i> Upload New Video
         </a>
     </div>
+    <script>
+    document.addEventListener('DOMContentLoaded', function() {
+        const boxes = Array.from(document.querySelectorAll('.compare-checkbox'));
+        const btn = document.getElementById('compareSelectedBtn');
+        const cnt = document.getElementById('compareCount');
+        if (!btn || !cnt) return;
+        function sync() {
+            const picked = boxes.filter(b => b.checked);
+            if (picked.length > 2) {
+                picked[0].checked = false;
+            }
+            const cur = boxes.filter(b => b.checked);
+            cnt.textContent = String(cur.length);
+            btn.disabled = cur.length !== 2;
+        }
+        boxes.forEach(b => b.addEventListener('change', sync));
+        btn.addEventListener('click', () => {
+            const cur = boxes.filter(b => b.checked).map(b => b.value);
+            if (cur.length === 2) {
+                window.location.href = btn.getAttribute('data-compare-url') + '?a=' + encodeURIComponent(cur[0]) + '&b=' + encodeURIComponent(cur[1]);
+            }
+        });
+    });
+    </script>
 {% endif %}
 {% endblock %}

@@ -1091,3 +1091,80 @@ class ShuttleLaunchMetricsTests(TestCase):
         self.assertIsNotNone(ppm)
         self.assertGreater(ppm, 30.0)
         self.assertLess(ppm, 300.0)
+
+
+class ProgressAndCompareTests(TestCase):
+    def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
+
+    def _make_analyzed(self, user, shot_type, elbow, speed):
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        return VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("p.mp4", mp4, content_type="video/mp4"),
+            output_video=SimpleUploadedFile("po.mp4", mp4, content_type="video/mp4"),
+            shot_type=shot_type,
+            is_analyzed=True,
+            analysis_summary={
+                "status": "complete",
+                "shot_type": shot_type,
+                "dominant_hand": "right",
+                "angles": {"pre_hit": 85.0, "hit": elbow, "follow_through": 145.0},
+                "ideal_angles": {"pre_hit": 90.0, "hit": 165.0, "follow_through": 150.0},
+                "angle_differences": {"hit": elbow - 165.0},
+                "timing": {"preparation_time": 0.25, "follow_through_time": 0.15},
+                "footwork_3d": {"phases": {"hit": {"stance_width_m": 0.48, "contact_above_head_m": 0.22}}},
+                "shuttle_physics": {"shuttle_speed_kmh": speed, "attack_angle_deg": 18.5, "speed_source": "court_3d"},
+                "key_frames": {"hit": {"timestamp": 1.25}},
+            },
+        )
+
+    def test_progress_dashboard_filters_and_scopes_user(self):
+        from django.contrib.auth.models import User
+
+        u1 = User.objects.create_user(username="prog_u1", password="StrongTestPassword!99")
+        u2 = User.objects.create_user(username="prog_u2", password="StrongTestPassword!99")
+        self._make_analyzed(u1, "smash", 150.0, 180.0)
+        self._make_analyzed(u1, "clear", 168.0, 140.0)
+        self._make_analyzed(u2, "smash", 172.0, 299.9)
+
+        # Unauthenticated redirects to login
+        self.assertEqual(self.client.get(reverse("analyzer:progress_dashboard")).status_code, 302)
+
+        self.client.force_login(u1)
+        res_all = self.client.get(reverse("analyzer:progress_dashboard"))
+        self.assertEqual(res_all.status_code, 200)
+        self.assertEqual(res_all.context["stats"]["session_count"], 2)
+        self.assertNotIn(b"299.9", res_all.content)
+
+        res_smash = self.client.get(reverse("analyzer:progress_dashboard") + "?shot_type=smash")
+        self.assertEqual(res_smash.status_code, 200)
+        self.assertEqual(res_smash.context["stats"]["session_count"], 1)
+        self.assertEqual(res_smash.context["stats"]["best_speed_kmh"], 180.0)
+
+    def test_compare_analyses_deltas_and_idor_blocked(self):
+        from django.contrib.auth.models import User
+
+        u1 = User.objects.create_user(username="cmp_u1", password="StrongTestPassword!99")
+        u2 = User.objects.create_user(username="cmp_u2", password="StrongTestPassword!99")
+        a1 = self._make_analyzed(u1, "smash", 148.0, 170.0)
+        a2 = self._make_analyzed(u1, "smash", 162.0, 205.0)
+        other = self._make_analyzed(u2, "smash", 170.0, 250.0)
+
+        self.client.force_login(u1)
+        ok = self.client.get(reverse("analyzer:compare_analyses") + f"?a={a1.id}&b={a2.id}")
+        self.assertEqual(ok.status_code, 200)
+        rows = {r["metric"]: r for r in ok.context["comparison_rows"]}
+        self.assertAlmostEqual(rows["Hit Elbow Extension"]["delta"], 14.0, places=1)
+        self.assertEqual(rows["Hit Elbow Extension"]["trend"], "improved")
+        self.assertAlmostEqual(rows["Shuttle Launch Speed"]["delta"], 35.0, places=1)
+
+        # IDOR: referencing another user's analysis returns 404
+        blocked = self.client.get(reverse("analyzer:compare_analyses") + f"?a={a1.id}&b={other.id}")
+        self.assertEqual(blocked.status_code, 404)

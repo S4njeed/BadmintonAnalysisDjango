@@ -11,6 +11,8 @@ urlpatterns = [
     path('upload/', views.upload_video, name='upload_video'),
     path('analysis/<int:analysis_id>/', views.analysis_detail, name='analysis_detail'),
     path('history/', views.analysis_history, name='analysis_history'),
+    path('progress/', views.progress_dashboard, name='progress_dashboard'),
+    path('compare/', views.compare_analyses, name='compare_analyses'),
     # Removed signup URL from here
 
     # AJAX endpoints

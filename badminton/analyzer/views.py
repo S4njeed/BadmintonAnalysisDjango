@@ -726,3 +726,159 @@ def save_court_calibration(request, analysis_id):
         'frame_width': w_img,
         'frame_height': h_img,
     })
+
+
+def _extract_session_metrics(analysis: VideoAnalysis) -> dict:
+    """Extract normalized scalar metrics from a completed VideoAnalysis for trends/comparison."""
+    summary = analysis.analysis_summary if isinstance(analysis.analysis_summary, dict) else {}
+    angles = summary.get('angles') or {}
+    ideal = summary.get('ideal_angles') or {}
+    diffs = summary.get('angle_differences') or {}
+    timing = summary.get('timing') or {}
+    fw_hit = ((summary.get('footwork_3d') or {}).get('phases') or {}).get('hit') or {}
+    sp = summary.get('shuttle_physics') or {}
+    hit_kf = (summary.get('key_frames') or {}).get('hit') or {}
+
+    prep = timing.get('preparation_time')
+    foll = timing.get('follow_through_time')
+    total_dur = None
+    if isinstance(prep, (int, float)) and isinstance(foll, (int, float)):
+        total_dur = round(float(prep) + float(foll), 3)
+
+    def _f(v):
+        return round(float(v), 2) if isinstance(v, (int, float)) and math.isfinite(float(v)) else None
+
+    return {
+        'id': analysis.id,
+        'label': f"#{analysis.id}",
+        'date': analysis.created_at.strftime('%Y-%m-%d'),
+        'date_display': analysis.created_at.strftime('%b %d, %Y'),
+        'shot_type': analysis.shot_type,
+        'shot_type_display': analysis.get_shot_type_display(),
+        'dominant_hand': str(summary.get('dominant_hand') or analysis.dominant_hand or 'right'),
+        'pre_hit_elbow': _f(angles.get('pre_hit')),
+        'hit_elbow': _f(angles.get('hit')),
+        'follow_elbow': _f(angles.get('follow_through')),
+        'ideal_hit_elbow': _f(ideal.get('hit')),
+        'elbow_delta': _f(diffs.get('hit')),
+        'contact_above_head_m': _f(fw_hit.get('contact_above_head_m')),
+        'stance_width_m': _f(fw_hit.get('stance_width_m')),
+        'hip_shoulder_sep_deg': _f(fw_hit.get('hip_shoulder_separation_deg')),
+        'prep_time_s': _f(prep),
+        'follow_time_s': _f(foll),
+        'total_duration_s': total_dur,
+        'shuttle_speed_kmh': _f(sp.get('shuttle_speed_kmh')),
+        'attack_angle_deg': _f(sp.get('attack_angle_deg')),
+        'speed_source': sp.get('speed_source'),
+        'hit_timestamp': _f(hit_kf.get('timestamp')),
+    }
+
+
+@login_required
+def progress_dashboard(request):
+    """Show longitudinal technique, footwork, and shuttle-speed trends for the current user."""
+    selected_shot = (request.GET.get('shot_type') or 'all').strip().lower()
+    valid_shots = dict(VideoAnalysis.SHOT_TYPES)
+    if selected_shot != 'all' and selected_shot not in valid_shots:
+        selected_shot = 'all'
+
+    qs = VideoAnalysis.objects.filter(user=request.user, is_analyzed=True).order_by('created_at', 'id')
+    if selected_shot != 'all':
+        qs = qs.filter(shot_type=selected_shot)
+
+    series = [_extract_session_metrics(a) for a in qs]
+    hit_elbows = [s['hit_elbow'] for s in series if s['hit_elbow'] is not None]
+    speeds = [s['shuttle_speed_kmh'] for s in series if s['shuttle_speed_kmh'] is not None]
+    ideal_hits = [s['ideal_hit_elbow'] for s in series if s['ideal_hit_elbow'] is not None]
+
+    stats = {
+        'session_count': len(series),
+        'avg_hit_elbow': round(sum(hit_elbows) / len(hit_elbows), 1) if hit_elbows else None,
+        'latest_hit_elbow': hit_elbows[-1] if hit_elbows else None,
+        'elbow_trend_delta': round(hit_elbows[-1] - hit_elbows[0], 1) if len(hit_elbows) >= 2 else None,
+        'target_hit_elbow': ideal_hits[-1] if ideal_hits else (165.0 if selected_shot == 'smash' else None),
+        'best_speed_kmh': round(max(speeds), 1) if speeds else None,
+        'latest_speed_kmh': speeds[-1] if speeds else None,
+    }
+
+    return render(request, 'analyzer/progress.html', {
+        'series': series,
+        'stats': stats,
+        'selected_shot': selected_shot,
+        'shot_choices': [('all', 'All Shots')] + list(VideoAnalysis.SHOT_TYPES),
+    })
+
+
+@login_required
+def compare_analyses(request):
+    """Side-by-side synchronized comparison of two completed analyses owned by the user."""
+    all_completed = list(
+        VideoAnalysis.objects.filter(user=request.user, is_analyzed=True).order_by('-created_at', '-id')
+    )
+
+    raw_a = (request.GET.get('a') or '').strip()
+    raw_b = (request.GET.get('b') or '').strip()
+
+    analysis_a = None
+    analysis_b = None
+    if raw_a:
+        try:
+            analysis_a = _get_owned_analysis(request, int(raw_a))
+        except ValueError:
+            raise Http404("Invalid analysis ID")
+    if raw_b:
+        try:
+            analysis_b = _get_owned_analysis(request, int(raw_b))
+        except ValueError:
+            raise Http404("Invalid analysis ID")
+
+    if analysis_a is None and len(all_completed) >= 2:
+        analysis_a = all_completed[1]
+    elif analysis_a is None and len(all_completed) == 1:
+        analysis_a = all_completed[0]
+    if analysis_b is None and len(all_completed) >= 1:
+        analysis_b = all_completed[0]
+
+    metrics_a = _extract_session_metrics(analysis_a) if analysis_a else None
+    metrics_b = _extract_session_metrics(analysis_b) if analysis_b else None
+
+    metric_specs = [
+        ('Hit Elbow Extension', 'hit_elbow', '°', 'higher'),
+        ('Pre-Hit Elbow Angle', 'pre_hit_elbow', '°', 'neutral'),
+        ('Follow-Through Elbow', 'follow_elbow', '°', 'neutral'),
+        ('Contact Above Head', 'contact_above_head_m', 'm', 'higher'),
+        ('Stance Width', 'stance_width_m', 'm', 'higher'),
+        ('Hip-Shoulder Twist', 'hip_shoulder_sep_deg', '°', 'higher'),
+        ('Total Shot Duration', 'total_duration_s', 's', 'neutral'),
+        ('Shuttle Launch Speed', 'shuttle_speed_kmh', ' km/h', 'higher'),
+        ('Attack Angle', 'attack_angle_deg', '°', 'neutral'),
+    ]
+    comparison_rows = []
+    if metrics_a and metrics_b:
+        for label, key, unit, better_dir in metric_specs:
+            va = metrics_a.get(key)
+            vb = metrics_b.get(key)
+            delta = round(float(vb) - float(va), 2) if (va is not None and vb is not None) else None
+            trend = 'neutral'
+            if delta is not None and abs(delta) > 1e-6:
+                if better_dir == 'higher':
+                    trend = 'improved' if delta > 0 else 'regressed'
+                elif better_dir == 'lower':
+                    trend = 'improved' if delta < 0 else 'regressed'
+            comparison_rows.append({
+                'metric': label,
+                'val_a': va,
+                'val_b': vb,
+                'delta': delta,
+                'unit': unit,
+                'trend': trend,
+            })
+
+    return render(request, 'analyzer/compare.html', {
+        'all_completed': all_completed,
+        'analysis_a': analysis_a,
+        'analysis_b': analysis_b,
+        'metrics_a': metrics_a,
+        'metrics_b': metrics_b,
+        'comparison_rows': comparison_rows,
+    })

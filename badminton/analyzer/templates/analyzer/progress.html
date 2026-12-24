@@ -1,0 +1,279 @@
+{% extends 'analyzer/base.html' %}
+
+{% block title %}Progress Trends - KineticPoseAI{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-1"><i class="fas fa-chart-line me-2"></i>Progress Trends</h1>
+        <p class="mb-0 small" style="opacity: 0.9;">Track elbow extension, footwork, and shuttle launch speed across analyzed sessions</p>
+    </div>
+    <div class="d-flex flex-wrap gap-1">
+        {% for val, label in shot_choices %}
+            <a href="?shot_type={{ val }}" class="btn btn-sm {% if selected_shot == val %}btn-dark{% else %}btn-light{% endif %}">
+                {{ label }}
+            </a>
+        {% endfor %}
+    </div>
+</div>
+
+{% if series %}
+<div class="row g-3 mb-3">
+    <div class="col-6 col-md-3">
+        <div class="card p-3 h-100 text-dark">
+            <div class="small text-muted text-uppercase fw-semibold">Sessions</div>
+            <div class="h4 fw-bold mb-0">{{ stats.session_count }}</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card p-3 h-100 text-dark">
+            <div class="small text-muted text-uppercase fw-semibold">Latest Hit Elbow</div>
+            <div class="h4 fw-bold mb-0">{% if stats.latest_hit_elbow is not None %}{{ stats.latest_hit_elbow|floatformat:1 }}°{% else %}N/A{% endif %}</div>
+            {% if stats.avg_hit_elbow is not None %}<div class="small text-muted">Avg {{ stats.avg_hit_elbow|floatformat:1 }}°</div>{% endif %}
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card p-3 h-100 text-dark">
+            <div class="small text-muted text-uppercase fw-semibold">Elbow Trend</div>
+            <div class="h4 fw-bold mb-0">
+                {% if stats.elbow_trend_delta is not None %}
+                    {% if stats.elbow_trend_delta > 0 %}+{% endif %}{{ stats.elbow_trend_delta|floatformat:1 }}°
+                {% else %}N/A{% endif %}
+            </div>
+            <div class="small text-muted">First → Latest</div>
+        </div>
+    </div>
+    <div class="col-6 col-md-3">
+        <div class="card p-3 h-100 text-dark">
+            <div class="small text-muted text-uppercase fw-semibold">Peak Shuttle Speed</div>
+            <div class="h4 fw-bold mb-0">{% if stats.best_speed_kmh is not None %}{{ stats.best_speed_kmh|floatformat:1 }} km/h{% else %}N/A{% endif %}</div>
+            {% if stats.latest_speed_kmh is not None %}<div class="small text-muted">Latest {{ stats.latest_speed_kmh|floatformat:1 }} km/h</div>{% endif %}
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-header py-2"><h2 class="h6 mb-0">Hit Elbow Extension (°)</h2></div>
+            <div class="card-body p-3">
+                <canvas id="chartElbow" height="220" style="width: 100%; display: block;"></canvas>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-6">
+        <div class="card h-100">
+            <div class="card-header py-2"><h2 class="h6 mb-0">Contact Height Above Head (m) &amp; Stance Width (m)</h2></div>
+            <div class="card-body p-3">
+                <canvas id="chartFootwork" height="220" style="width: 100%; display: block;"></canvas>
+            </div>
+        </div>
+    </div>
+    <div class="col-12">
+        <div class="card">
+            <div class="card-header py-2"><h2 class="h6 mb-0">Shuttle Launch Speed (km/h) &amp; Attack Angle (°)</h2></div>
+            <div class="card-body p-3">
+                <canvas id="chartShuttle" height="190" style="width: 100%; display: block;"></canvas>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header py-2 d-flex justify-content-between align-items-center">
+        <h2 class="h6 mb-0">Analyzed Sessions</h2>
+        <a href="{% url 'analyzer:compare_analyses' %}" class="btn btn-sm btn-light"><i class="fas fa-columns me-1"></i>Compare Two Sessions</a>
+    </div>
+    <div class="card-body p-0">
+        <div class="table-responsive">
+            <table class="table table-sm table-hover mb-0 align-middle">
+                <thead class="small text-muted">
+                    <tr>
+                        <th class="ps-3">Session</th>
+                        <th>Date</th>
+                        <th>Shot</th>
+                        <th>Hand</th>
+                        <th>Hit Elbow</th>
+                        <th>Stance</th>
+                        <th>Speed</th>
+                        <th>Attack</th>
+                        <th class="pe-3 text-end">Action</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for s in series %}
+                    <tr>
+                        <td class="ps-3 fw-semibold">{{ s.label }}</td>
+                        <td>{{ s.date_display }}</td>
+                        <td>{{ s.shot_type_display }}</td>
+                        <td>{{ s.dominant_hand|title }}</td>
+                        <td>{% if s.hit_elbow is not None %}{{ s.hit_elbow|floatformat:1 }}°{% else %}—{% endif %}</td>
+                        <td>{% if s.stance_width_m is not None %}{{ s.stance_width_m|floatformat:2 }}m{% else %}—{% endif %}</td>
+                        <td>{% if s.shuttle_speed_kmh is not None %}{{ s.shuttle_speed_kmh|floatformat:1 }} km/h{% else %}—{% endif %}</td>
+                        <td>{% if s.attack_angle_deg is not None %}{{ s.attack_angle_deg|floatformat:1 }}°{% else %}—{% endif %}</td>
+                        <td class="pe-3 text-end"><a href="{% url 'analyzer:analysis_detail' s.id %}" class="btn btn-sm btn-outline-primary">View</a></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+{{ series|json_script:"progress-series-json" }}
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const raw = document.getElementById('progress-series-json');
+    if (!raw) return;
+    let series = [];
+    try { series = JSON.parse(raw.textContent) || []; } catch (e) { return; }
+
+    function drawLineChart(canvasId, datasets, opts) {
+        const canvas = document.getElementById(canvasId);
+        if (!canvas) return;
+        const cssW = Math.max(280, Math.round(canvas.getBoundingClientRect().width || canvas.parentElement.clientWidth || 500));
+        const cssH = parseInt(canvas.getAttribute('height') || '200', 10);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = cssW * dpr;
+        canvas.height = cssH * dpr;
+        canvas.style.height = cssH + 'px';
+        const ctx = canvas.getContext('2d');
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, cssW, cssH);
+
+        const padL = 46, padR = 16, padT = 26, padB = 34;
+        const pw = cssW - padL - padR;
+        const ph = cssH - padT - padB;
+
+        const allVals = [];
+        datasets.forEach(ds => ds.values.forEach(v => { if (typeof v === 'number' && Number.isFinite(v)) allVals.push(v); }));
+        if (opts && typeof opts.target === 'number') allVals.push(opts.target);
+
+        if (allVals.length === 0) {
+            ctx.fillStyle = '#64748b';
+            ctx.font = '13px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('No recorded data points yet for this metric.', cssW / 2, cssH / 2);
+            return;
+        }
+
+        let minV = Math.min(...allVals);
+        let maxV = Math.max(...allVals);
+        if (Math.abs(maxV - minV) < 1e-3) { minV -= 1; maxV += 1; }
+        const margin = (maxV - minV) * 0.12;
+        minV -= margin; maxV += margin;
+
+        const xAt = i => series.length <= 1 ? (padL + pw * 0.5) : (padL + (i / (series.length - 1)) * pw);
+        const yAt = v => padT + ph - ((v - minV) / (maxV - minV)) * ph;
+
+        // Grid lines
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.lineWidth = 1;
+        ctx.fillStyle = '#475569';
+        ctx.font = '11px ui-monospace, monospace';
+        ctx.textAlign = 'right';
+        for (let g = 0; g <= 4; g++) {
+            const v = minV + (g / 4) * (maxV - minV);
+            const y = yAt(v);
+            ctx.beginPath();
+            ctx.moveTo(padL, y);
+            ctx.lineTo(cssW - padR, y);
+            ctx.stroke();
+            ctx.fillText(v.toFixed(opts && opts.decimals != null ? opts.decimals : 1), padL - 6, y + 4);
+        }
+
+        // X labels
+        ctx.textAlign = 'center';
+        const step = Math.max(1, Math.ceil(series.length / 8));
+        series.forEach((s, i) => {
+            if (i % step === 0 || i === series.length - 1) {
+                ctx.fillText(s.label, xAt(i), cssH - 12);
+            }
+        });
+
+        // Target reference line
+        if (opts && typeof opts.target === 'number') {
+            const ty = yAt(opts.target);
+            ctx.save();
+            ctx.setLineDash([5, 4]);
+            ctx.strokeStyle = '#16a34a';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(padL, ty);
+            ctx.lineTo(cssW - padR, ty);
+            ctx.stroke();
+            ctx.fillStyle = '#15803d';
+            ctx.textAlign = 'right';
+            ctx.fillText('Target ' + opts.target, cssW - padR, Math.max(12, ty - 4));
+            ctx.restore();
+        }
+
+        // Legend
+        let lx = padL;
+        ctx.textAlign = 'left';
+        ctx.font = '600 11px system-ui, sans-serif';
+        datasets.forEach(ds => {
+            ctx.fillStyle = ds.color;
+            ctx.fillRect(lx, 8, 12, 4);
+            ctx.fillStyle = '#1e293b';
+            ctx.fillText(ds.label, lx + 16, 14);
+            lx += ctx.measureText(ds.label).width + 32;
+        });
+
+        // Lines & points
+        datasets.forEach(ds => {
+            ctx.strokeStyle = ds.color;
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            let started = false;
+            ds.values.forEach((v, i) => {
+                if (typeof v !== 'number' || !Number.isFinite(v)) { started = false; return; }
+                const x = xAt(i), y = yAt(v);
+                if (!started) { ctx.moveTo(x, y); started = true; }
+                else { ctx.lineTo(x, y); }
+            });
+            ctx.stroke();
+
+            ds.values.forEach((v, i) => {
+                if (typeof v !== 'number' || !Number.isFinite(v)) return;
+                ctx.beginPath();
+                ctx.arc(xAt(i), yAt(v), 4, 0, Math.PI * 2);
+                ctx.fillStyle = ds.color;
+                ctx.fill();
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+            });
+        });
+    }
+
+    function renderAll() {
+        drawLineChart('chartElbow', [
+            { label: 'Hit Elbow (°)', color: '#44655F', values: series.map(s => s.hit_elbow) },
+            { label: 'Pre-Hit (°)', color: '#0284c7', values: series.map(s => s.pre_hit_elbow) },
+        ], { target: {{ stats.target_hit_elbow|default:'null' }}, decimals: 0 });
+
+        drawLineChart('chartFootwork', [
+            { label: 'Stance Width (m)', color: '#16a34a', values: series.map(s => s.stance_width_m) },
+            { label: 'Contact Above Head (m)', color: '#d97706', values: series.map(s => s.contact_above_head_m) },
+        ], { decimals: 2 });
+
+        drawLineChart('chartShuttle', [
+            { label: 'Speed (km/h)', color: '#dc2626', values: series.map(s => s.shuttle_speed_kmh) },
+            { label: 'Attack Angle (°)', color: '#7c3aed', values: series.map(s => s.attack_angle_deg) },
+        ], { decimals: 1 });
+    }
+
+    renderAll();
+    window.addEventListener('resize', renderAll);
+});
+</script>
+{% else %}
+<div class="card p-5 text-center text-dark">
+    <i class="fas fa-chart-line fa-3x text-muted mb-3"></i>
+    <h2 class="h5">No Completed Analyses Yet</h2>
+    <p class="text-muted mb-3">Upload and analyze at least one clip to start tracking your progress over time.</p>
+    <a href="{% url 'analyzer:upload_video' %}" class="btn btn-primary">Upload Video</a>
+</div>
+{% endif %}
+{% endblock %}

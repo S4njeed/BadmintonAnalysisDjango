@@ -238,6 +238,14 @@
                     <li class="nav-item">
                         <a class="nav-link {% if 'history' in request.path %}active{% endif %}" href="{% url 'analyzer:analysis_history' %}">History</a>
                     </li>
+                    {% if user.is_authenticated %}
+                    <li class="nav-item">
+                        <a class="nav-link {% if 'progress' in request.path %}active{% endif %}" href="{% url 'analyzer:progress_dashboard' %}">Progress</a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if 'compare' in request.path %}active{% endif %}" href="{% url 'analyzer:compare_analyses' %}">Compare</a>
+                    </li>
+                    {% endif %}
                     {# Authentication Links #}
                     {% if user.is_authenticated %}
                         <li class="nav-item dropdown">

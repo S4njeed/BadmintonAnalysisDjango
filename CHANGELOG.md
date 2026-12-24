@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.5.0] - 2026-12-24
+
+### Added
+- **Progress Trends dashboard (`/progress/`):** Added `progress_dashboard` view and offline-safe zero-CDN `<canvas>` line charts (`progress.html`) tracking Hit Elbow Extension (°), Contact Height Above Head (m), Stance Width (m), Shuttle Speed (km/h), and Attack Angle (°) with shot-type filters and user-scoped KPI summaries.
+- **Side-by-Side Comparison (`/compare/`):** Added `compare_analyses` view and `compare.html` with synchronized dual `<video>` controls (`Play / Pause Both`, `Sync to Hit`, `-1f / +1f` frame step both, playback speed), Head-to-Head Biomechanics Delta table (`B − A`), side-by-side Hit keyframes, and strict `_get_owned_analysis()` IDOR protection on `?a=` / `?b=`.
+- **Navigation & History integration:** Added **Progress** and **Compare** navbar links (`base.html`) and row selection checkboxes + **Compare Selected (2)** button in `history.html`.
+- **Tests:** Added `ProgressAndCompareTests` in `test_upgrades.py`.
+
+---
+
 ## [2.4.0] - 2026-12-24
 
 ### Added
@@ -249,7 +259,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.1...v2.2.0

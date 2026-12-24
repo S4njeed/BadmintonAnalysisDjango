@@ -1,0 +1,215 @@
+{% extends 'analyzer/base.html' %}
+
+{% block title %}Compare Analyses - KineticPoseAI{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+    <div>
+        <h1 class="h3 mb-1"><i class="fas fa-columns me-2"></i>Side-by-Side Comparison</h1>
+        <p class="mb-0 small" style="opacity: 0.9;">Synchronize two analyzed videos and compare biomechanical deltas head-to-head</p>
+    </div>
+    <a href="{% url 'analyzer:progress_dashboard' %}" class="btn btn-sm btn-light"><i class="fas fa-chart-line me-1"></i>Progress Trends</a>
+</div>
+
+{% if all_completed %}
+<div class="card mb-3">
+    <div class="card-body py-2 px-3">
+        <form method="get" class="row g-2 align-items-end">
+            <div class="col-md-5">
+                <label for="selectA" class="form-label small fw-semibold text-dark mb-1">Session A (Baseline)</label>
+                <select id="selectA" name="a" class="form-select form-select-sm">
+                    {% for item in all_completed %}
+                    <option value="{{ item.id }}" {% if analysis_a and item.id == analysis_a.id %}selected{% endif %}>
+                        #{{ item.id }} — {{ item.get_shot_type_display }} ({{ item.created_at|date:"M d, Y" }})
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-5">
+                <label for="selectB" class="form-label small fw-semibold text-dark mb-1">Session B (Comparison)</label>
+                <select id="selectB" name="b" class="form-select form-select-sm">
+                    {% for item in all_completed %}
+                    <option value="{{ item.id }}" {% if analysis_b and item.id == analysis_b.id %}selected{% endif %}>
+                        #{{ item.id }} — {{ item.get_shot_type_display }} ({{ item.created_at|date:"M d, Y" }})
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2">
+                <button type="submit" class="btn btn-sm btn-primary w-100">Compare</button>
+            </div>
+        </form>
+    </div>
+</div>
+
+{% if analysis_a and analysis_b %}
+<div class="card mb-3">
+    <div class="card-header py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <span class="small fw-bold"><i class="fas fa-sync-alt me-1"></i>Synchronized Playback Controls</span>
+        <div class="d-flex flex-wrap gap-1 align-items-center">
+            <button type="button" id="syncPlayBtn" class="btn btn-sm btn-light"><i class="fas fa-play me-1"></i>Play / Pause Both</button>
+            <button type="button" id="syncHitBtn" class="btn btn-sm btn-warning"><i class="fas fa-crosshairs me-1"></i>Sync to Hit</button>
+            <button type="button" id="syncStepBack" class="btn btn-sm btn-outline-light">&lt; -1f</button>
+            <button type="button" id="syncStepFwd" class="btn btn-sm btn-outline-light">+1f &gt;</button>
+            <select id="syncSpeedSelect" class="form-select form-select-sm w-auto">
+                <option value="0.25">0.25×</option>
+                <option value="0.5" selected>0.5×</option>
+                <option value="1">1×</option>
+            </select>
+        </div>
+    </div>
+    <div class="card-body p-3">
+        <div class="row g-3">
+            <div class="col-md-6">
+                <div class="d-flex justify-content-between align-items-center mb-1 text-dark small">
+                    <strong>Session A: #{{ analysis_a.id }} ({{ analysis_a.get_shot_type_display }})</strong>
+                    <a href="{% url 'analyzer:analysis_detail' analysis_a.id %}">Open</a>
+                </div>
+                {% if analysis_a.output_video %}
+                <video id="videoA" class="w-100 rounded border bg-dark" preload="auto" playsinline controls
+                       data-hit-ts="{{ metrics_a.hit_timestamp|default_if_none:'' }}"
+                       data-fps="{{ analysis_a.analysis_summary.video_fps|default:30 }}">
+                    <source src="{{ analysis_a.output_video.url }}" type="video/mp4">
+                </video>
+                {% else %}
+                <div class="p-4 text-center bg-light border rounded text-muted small">No video available</div>
+                {% endif %}
+            </div>
+            <div class="col-md-6">
+                <div class="d-flex justify-content-between align-items-center mb-1 text-dark small">
+                    <strong>Session B: #{{ analysis_b.id }} ({{ analysis_b.get_shot_type_display }})</strong>
+                    <a href="{% url 'analyzer:analysis_detail' analysis_b.id %}">Open</a>
+                </div>
+                {% if analysis_b.output_video %}
+                <video id="videoB" class="w-100 rounded border bg-dark" preload="auto" playsinline controls
+                       data-hit-ts="{{ metrics_b.hit_timestamp|default_if_none:'' }}"
+                       data-fps="{{ analysis_b.analysis_summary.video_fps|default:30 }}">
+                    <source src="{{ analysis_b.output_video.url }}" type="video/mp4">
+                </video>
+                {% else %}
+                <div class="p-4 text-center bg-light border rounded text-muted small">No video available</div>
+                {% endif %}
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3 mb-3">
+    <div class="col-lg-7">
+        <div class="card h-100">
+            <div class="card-header py-2"><h2 class="h6 mb-0">Head-to-Head Metrics (B − A)</h2></div>
+            <div class="card-body p-0">
+                <table class="table table-sm table-hover mb-0 align-middle">
+                    <thead class="small text-muted">
+                        <tr>
+                            <th class="ps-3">Metric</th>
+                            <th>Session A (#{{ analysis_a.id }})</th>
+                            <th>Session B (#{{ analysis_b.id }})</th>
+                            <th class="pe-3 text-end">Delta</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in comparison_rows %}
+                        <tr>
+                            <td class="ps-3 fw-semibold">{{ row.metric }}</td>
+                            <td>{% if row.val_a is not None %}{{ row.val_a|floatformat:2 }}{{ row.unit }}{% else %}—{% endif %}</td>
+                            <td>{% if row.val_b is not None %}{{ row.val_b|floatformat:2 }}{{ row.unit }}{% else %}—{% endif %}</td>
+                            <td class="pe-3 text-end">
+                                {% if row.delta is not None %}
+                                    <span class="badge {% if row.trend == 'improved' %}bg-success{% elif row.trend == 'regressed' %}bg-warning text-dark{% else %}bg-secondary{% endif %}">
+                                        {% if row.delta > 0 %}+{% endif %}{{ row.delta|floatformat:2 }}{{ row.unit }}
+                                    </span>
+                                {% else %}—{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-lg-5">
+        <div class="card h-100">
+            <div class="card-header py-2"><h2 class="h6 mb-0">Hit Moment Keyframes</h2></div>
+            <div class="card-body p-3">
+                <div class="row g-2">
+                    <div class="col-6 text-center">
+                        <div class="small fw-semibold text-dark mb-1">Session A (#{{ analysis_a.id }})</div>
+                        {% if analysis_a.hit_frame %}
+                            <img src="{{ analysis_a.hit_frame.url }}" alt="Hit A" class="img-fluid rounded border">
+                        {% else %}
+                            <div class="p-4 bg-light rounded border small text-muted">No hit frame</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-6 text-center">
+                        <div class="small fw-semibold text-dark mb-1">Session B (#{{ analysis_b.id }})</div>
+                        {% if analysis_b.hit_frame %}
+                            <img src="{{ analysis_b.hit_frame.url }}" alt="Hit B" class="img-fluid rounded border">
+                        {% else %}
+                            <div class="p-4 bg-light rounded border small text-muted">No hit frame</div>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    const vA = document.getElementById('videoA');
+    const vB = document.getElementById('videoB');
+    const playBtn = document.getElementById('syncPlayBtn');
+    const hitBtn = document.getElementById('syncHitBtn');
+    const stepBack = document.getElementById('syncStepBack');
+    const stepFwd = document.getElementById('syncStepFwd');
+    const speedSel = document.getElementById('syncSpeedSelect');
+    const vids = [vA, vB].filter(Boolean);
+
+    function applySpeed() {
+        const rate = parseFloat(speedSel ? speedSel.value : '0.5') || 0.5;
+        vids.forEach(v => { v.playbackRate = rate; });
+    }
+    applySpeed();
+    if (speedSel) speedSel.addEventListener('change', applySpeed);
+
+    if (playBtn) {
+        playBtn.addEventListener('click', () => {
+            const anyPlaying = vids.some(v => !v.paused);
+            vids.forEach(v => {
+                if (anyPlaying) v.pause();
+                else v.play().catch(() => {});
+            });
+        });
+    }
+    if (hitBtn) {
+        hitBtn.addEventListener('click', () => {
+            vids.forEach(v => {
+                v.pause();
+                const hitTs = parseFloat(v.getAttribute('data-hit-ts'));
+                if (Number.isFinite(hitTs)) v.currentTime = Math.max(0, hitTs);
+            });
+        });
+    }
+    function stepBoth(deltaFrames) {
+        vids.forEach(v => {
+            v.pause();
+            const fps = Math.max(1, parseFloat(v.getAttribute('data-fps')) || 30);
+            const dur = Number.isFinite(v.duration) ? v.duration : 1e9;
+            v.currentTime = Math.max(0, Math.min(dur, (v.currentTime || 0) + (deltaFrames / fps)));
+        });
+    }
+    if (stepBack) stepBack.addEventListener('click', () => stepBoth(-1));
+    if (stepFwd) stepFwd.addEventListener('click', () => stepBoth(1));
+});
+</script>
+{% endif %}
+{% else %}
+<div class="card p-5 text-center text-dark">
+    <i class="fas fa-columns fa-3x text-muted mb-3"></i>
+    <h2 class="h5">Need Completed Analyses to Compare</h2>
+    <p class="text-muted mb-3">Analyze at least one (ideally two) videos to compare technique side-by-side.</p>
+    <a href="{% url 'analyzer:upload_video' %}" class="btn btn-primary">Upload Video</a>
+</div>
+{% endif %}
+{% endblock %}
