@@ -1,528 +1,600 @@
-import ollama
+"""
+Local multimodal coaching inference module using Qwen3.5-4B Vision.
+Targets llama-server (llama.cpp OpenAI-compatible endpoint with --mmproj)
+first, with automatic text-only retry and Ollama /api/chat fallback.
+"""
+
+import base64
+import json
 import os
-from typing import Dict, Optional, List, Tuple
-from dataclasses import dataclass
-from django.conf import settings
-import logging
+import re
+from typing import Any, Dict, List, Optional, Sequence
+import cv2
+import numpy as np
+import requests
 
-logger = logging.getLogger(__name__)
+# Runtime & server configuration
+LLAMA_URL = os.environ.get("LLAMA_SERVER_URL", "http://localhost:8080/v1/chat/completions")
+LLAMA_MODEL_ID = os.environ.get("LLAMA_MODEL_ID", "qwen3.5-4b")
+OLLAMA_CHAT_URL = os.environ.get("OLLAMA_CHAT_URL", "http://localhost:11434/api/chat")
+OLLAMA_MODEL_ID = os.environ.get("OLLAMA_MODEL_ID", "qwen3.5:4b")
+REQUEST_TIMEOUT = float(os.environ.get("COACHING_LLM_TIMEOUT", "45"))
 
-# Configuration
-OLLAMA_MODEL_ID = "gemma3:4b"  # Gemma 3 4b
-CONTEXT_ENABLED = False  # Set to True if you want to use the context file
-MAX_RETRIES = 3
-TIMEOUT_SECONDS = 30
+NUM_CTX = 2048
+MAX_TOKENS = 640
 
-@dataclass
-class FeedbackMetrics:
-    """Structured feedback metrics for better analysis"""
-    grip_angle_current: Optional[float] = None
-    grip_angle_ideal: Optional[float] = None
-    grip_angle_difference: Optional[float] = None
-    shoulder_angle_current: Optional[float] = None
-    shoulder_angle_ideal: Optional[float] = None
-    shoulder_angle_difference: Optional[float] = None
-    timing_preparation: Optional[float] = None
-    timing_follow_through: Optional[float] = None
-    shot_type: Optional[str] = None
-    critical_phase: Optional[str] = None
+SYSTEM_PROMPT = """You are an elite badminton biomechanics and footwork coach analyzing BOTH (a) minified shot/footwork JSON with deterministic Python `diagnoses` AND (b) the attached keyframe images (ordered: pre_hit, hit, follow_through when present).
 
-@dataclass
-class StructuredFeedback:
-    """Structured feedback output with categorized information"""
-    overall_assessment: str
-    technique_analysis: Dict[str, str]
-    improvement_priorities: List[str]
-    specific_recommendations: List[str]
-    target_metrics: Dict[str, float]
-    confidence_score: float
+CRITICAL GROUNDING RULES:
+1. Follow the direction stated inside `diagnoses` strictly. NEVER invert a delta (e.g., if `diagnoses` says `over_extended_locked` / bend elbow by ~14.5 deg to reach 165 deg, NEVER tell the player to "extend further").
+2. Integrate visual evidence from the keyframe images (stance width, knee bend, lunge/split-step balance, grip/wrist alignment, contact height relative to head, torso rotation, shuttle proximity) without inventing metrics absent from JSON or images.
+3. Plain text only (NO markdown ** or #, no greetings, no questions, always refer to badminton/shuttlecock/racket—never ball, ~160-240 words total, finish every sentence cleanly).
 
-class FeedbackGenerator:
-    """Enhanced feedback generator with structured output parsing"""
-    
-    def __init__(self):
-        self.shot_type_priorities = {
-            'smash': ['grip_angle', 'shoulder_angle', 'timing'],
-            'clear': ['shoulder_angle', 'grip_angle', 'timing'],
-            'drop_shot': ['grip_angle', 'timing', 'shoulder_angle']
-        }
-        
-        self.angle_tolerances = {
-            'smash': {'grip': 12, 'shoulder': 12},
-            'clear': {'grip': 8, 'shoulder': 12},
-            'drop_shot': {'grip': 8, 'shoulder': 12}
-        }
+Output using these exact section headers:
+Overall Assessment: 1-2 sentences summarizing primary mechanical root cause, power/deception impact, and injury load.
+Phase & Visual Breakdown:
+- Pre-Hit: combine measured angles vs targets with visible preparation posture.
+- Hit: combine `hit` diagnosis with visible contact height, arm extension, and shuttle relation.
+- Follow-Through & Timing: explain follow-through delta, timing (`follow_through_time`), and visible deceleration balance.
+Footwork & Court Positioning: cite InstantHMR 3D lower-body metrics (`footwork_3d`) and calibrated `court_world_3d` zone/travel if present, plus visible leg/base stability from the frames.
+Key Adjustments: 3 short numbered items (1. ... / 2. ... / 3. ...) strictly matching `diagnoses` targets.
+Practice Drill: 1 focused shadow-swing or shuttlecock drill with tempo or rep cue."""
 
-    def read_context_file(self) -> str:
-        """Read context file with improved error handling"""
-        context_file_path = os.path.join(settings.BASE_DIR, '..', 'context.txt')
-        try:
-            with open(context_file_path, 'r', encoding='utf-8') as f:
-                content = f.read().strip()
-                logger.info(f"Successfully loaded context file: {len(content)} characters")
-                return content
-        except FileNotFoundError:
-            logger.warning(f"Context file not found at {context_file_path}")
-            return ""
-        except Exception as e:
-            logger.error(f"Error reading context file: {e}")
-            return ""
+# Shot phase tolerances matching BadmintonVideoTracker.SHOT_THRESHOLDS
+SHOT_TOLERANCES: Dict[str, Dict[str, float]] = {
+    'smash': {'pre_hit': 12.0, 'hit': 12.0, 'follow_through': 12.0},
+    'clear': {'pre_hit': 12.0, 'hit': 8.0, 'follow_through': 12.0},
+    'drop_shot': {'pre_hit': 12.0, 'hit': 8.0, 'follow_through': 12.0},
+}
+DEFAULT_TOLERANCE = 12.0
 
-    def extract_metrics(self, analysis_summary: Dict) -> FeedbackMetrics:
-        """Extract and structure key metrics from analysis summary"""
-        metrics = FeedbackMetrics()
-        
-        try:
-            # Extract shot type
-            metrics.shot_type = analysis_summary.get('shot_type', 'unknown')
-            
-            # Extract angles with safe defaults
-            angles = analysis_summary.get('angles', {})
-            ideal_angles = analysis_summary.get('ideal_angles', {})
-            angle_differences = analysis_summary.get('angle_differences', {})
-            
-            # Focus on pre-hit phase as it's most critical
-            metrics.grip_angle_current = angles.get('pre_hit')
-            metrics.grip_angle_ideal = ideal_angles.get('pre_hit')
-            metrics.grip_angle_difference = angle_differences.get('pre_hit')
-            
-            # Also check hit phase if pre-hit is missing
-            if metrics.grip_angle_current is None:
-                metrics.grip_angle_current = angles.get('hit')
-                metrics.grip_angle_ideal = ideal_angles.get('hit')
-                metrics.grip_angle_difference = angle_differences.get('hit')
-                metrics.critical_phase = 'hit'
-            else:
-                metrics.critical_phase = 'pre_hit'
-            
-            # Extract timing data
-            timing = analysis_summary.get('timing', {})
-            metrics.timing_preparation = timing.get('preparation_time')
-            metrics.timing_follow_through = timing.get('follow_through_time')
-            
-            logger.debug(f"Extracted metrics for {metrics.shot_type}: grip={metrics.grip_angle_current}°, ideal={metrics.grip_angle_ideal}°")
-            
-        except Exception as e:
-            logger.error(f"Error extracting metrics: {e}")
-            
-        return metrics
+_RAW_ARRAY_KEYS = {
+    "keypoints",
+    "shuttle_box",
+    "trajectory",
+    "frames",
+    "frame",
+    "skeleton",
+    "raw_coords",
+    "points",
+    "homography",
+    "ai_feedback",
+    "player_trail",
+    "overlay_telemetry",
+}
 
-    def generate_structured_prompt(self, metrics: FeedbackMetrics, context: str) -> Tuple[str, str]:
-        """Generate structured prompts for better AI response"""
-        
-        # Determine focus areas based on shot type and metrics
-        focus_areas = self._determine_focus_areas(metrics)
-        shot_type = metrics.shot_type or 'unknown'
-        
-        # Very concise system prompt to reduce response length
-        system_prompt = f"""You are a badminton coach. Analyze {shot_type} technique and provide brief feedback.
 
-REQUIREMENTS:
-- Keep response under 150 words total
-- Use plain text only (no formatting)
-- Be specific about angles and timing
-- Focus on {', '.join(focus_areas[:2])}
-
-Format:
-Overall assessment (1-2 sentences)
-Key improvements (2 items max)
-Practice tips (2 items max)"""
-
-        # Minimal user prompt
-        angle_info = ""
-        if metrics.grip_angle_current and metrics.grip_angle_ideal:
-            angle_info = f"Grip angle: {metrics.grip_angle_current:.1f}° (should be {metrics.grip_angle_ideal:.1f}°). "
-        
-        timing_info = ""
-        if metrics.timing_preparation:
-            timing_info = f"Prep time: {metrics.timing_preparation:.2f}s. "
-        
-        user_prompt = f"Analyze {shot_type}: {angle_info}{timing_info}Provide concise coaching advice."
-
-        return system_prompt, user_prompt
-
-    def _determine_focus_areas(self, metrics: FeedbackMetrics) -> List[str]:
-        """Determine focus areas based on metrics and shot type"""
-        focus_areas = []
-        shot_type = metrics.shot_type or 'smash'  # Default to smash if None
-        tolerance = self.angle_tolerances.get(shot_type, {'grip': 10, 'shoulder': 10})
-        
-        # Check grip angle deviation
-        if (metrics.grip_angle_difference is not None and 
-            abs(metrics.grip_angle_difference) > tolerance['grip']):
-            focus_areas.append('grip_technique')
-        
-        # Check timing issues
-        if metrics.timing_preparation is not None:
-            if metrics.timing_preparation < 0.3:
-                focus_areas.append('preparation_timing')
-            elif metrics.timing_preparation > 1.0:
-                focus_areas.append('shot_efficiency')
-        
-        # Add shot-specific focus
-        if not focus_areas:
-            focus_areas.extend(self.shot_type_priorities.get(shot_type, ['general_technique']))
-        
-        return focus_areas[:3]  # Limit to top 3 focus areas
-
-    def parse_ai_response(self, response: str, metrics: FeedbackMetrics) -> StructuredFeedback:
-        """Parse AI response and combine with structured data for better output"""
-        # Clean up the response
-        response = response.strip()
-        
-        # Initialize structured feedback
-        feedback = StructuredFeedback(
-            overall_assessment="",
-            technique_analysis={},
-            improvement_priorities=[],
-            specific_recommendations=[],
-            target_metrics={},
-            confidence_score=0.8
-        )
-        
-        # Use the AI response directly as overall assessment (first paragraph)
-        paragraphs = response.split('\n\n')
-        if paragraphs:
-            feedback.overall_assessment = paragraphs[0].strip()
-        
-        # If overall assessment is too short, try first few sentences
-        if len(feedback.overall_assessment) < 50:
-            sentences = response.split('. ')
-            if len(sentences) >= 2:
-                feedback.overall_assessment = '. '.join(sentences[:2]).strip()
-                if not feedback.overall_assessment.endswith('.'):
-                    feedback.overall_assessment += '.'
-        
-        # Generate improvements based on metrics with specific numbers
-        if metrics.grip_angle_difference and abs(metrics.grip_angle_difference) > 3:
-            feedback.improvement_priorities.append(
-                f"Adjust grip angle from {metrics.grip_angle_current:.1f}° to {metrics.grip_angle_ideal:.1f}°"
-            )
-        
-        if metrics.timing_preparation and metrics.timing_preparation > 0.8:
-            feedback.improvement_priorities.append(
-                f"Reduce preparation time from {metrics.timing_preparation:.2f}s to 0.6-0.8s"
-            )
-        
-        # Add default improvement if none found
-        if not feedback.improvement_priorities:
-            if metrics.grip_angle_current and metrics.grip_angle_ideal:
-                feedback.improvement_priorities.append(
-                    f"Maintain grip angle near {metrics.grip_angle_ideal:.1f}°"
-                )
-            else:
-                feedback.improvement_priorities.append("Continue practicing current technique")
-        
-        # Generate practice recommendations
-        feedback.specific_recommendations = [
-            "Practice shadow swings focusing on grip positioning",
-            "Work on smooth, efficient preparation movements"
-        ]
-        
-        # Add target metrics - ensure we always have meaningful targets
-        if metrics.grip_angle_ideal:
-            feedback.target_metrics['target_grip_angle'] = metrics.grip_angle_ideal
-        
-        # Add timing targets
-        if metrics.timing_preparation and metrics.timing_preparation > 0.5:
-            feedback.target_metrics['target_preparation_time'] = 0.7  # Target 0.7s preparation
-        
-        # Add shot type specific targets
-        shot_type = metrics.shot_type or 'smash'
-        if shot_type == 'smash':
-            if 'target_grip_angle' not in feedback.target_metrics:
-                feedback.target_metrics['target_grip_angle'] = 15.0  # Default smash grip angle
-            feedback.target_metrics['target_power_transfer'] = 85.0  # Target % power transfer
-        elif shot_type == 'clear':
-            if 'target_grip_angle' not in feedback.target_metrics:
-                feedback.target_metrics['target_grip_angle'] = 20.0  # Default clear grip angle
-            feedback.target_metrics['target_arc_height'] = 4.5  # Target arc height in meters
-        elif shot_type == 'drop':
-            if 'target_grip_angle' not in feedback.target_metrics:
-                feedback.target_metrics['target_grip_angle'] = 12.0  # Default drop grip angle
-            feedback.target_metrics['target_control_accuracy'] = 90.0  # Target % accuracy
-        
-        # Ensure we always have at least one target metric
-        if not feedback.target_metrics:
-            feedback.target_metrics['target_consistency'] = 80.0  # Target % consistency
-        
-        return feedback
-
-    def format_output(self, structured_feedback: StructuredFeedback) -> str:
-        """Format structured feedback into clean, simple text output - always complete"""
-        output_parts = []
-        
-        # Overall Assessment - ensure we always have this
-        output_parts.append("OVERALL ASSESSMENT:")
-        if structured_feedback.overall_assessment:
-            output_parts.append(structured_feedback.overall_assessment)
-        else:
-            output_parts.append("Your technique shows areas for improvement that can enhance performance.")
-        output_parts.append("")  # Empty line for spacing
-        
-        # Key Improvement Areas - ensure we always have this
-        output_parts.append("KEY IMPROVEMENT AREAS:")
-        if structured_feedback.improvement_priorities:
-            for i, priority in enumerate(structured_feedback.improvement_priorities[:3], 1):
-                # Clean up any existing numbering
-                clean_priority = priority.strip()
-                if clean_priority.startswith(('1.', '2.', '3.', '-')):
-                    clean_priority = clean_priority[2:].strip()
-                output_parts.append(f"{i}. {clean_priority}")
-        else:
-            output_parts.append("1. Continue practicing to maintain and improve current form")
-        output_parts.append("")
-        
-        # Practice Recommendations - ensure we always have this
-        output_parts.append("PRACTICE RECOMMENDATIONS:")
-        if structured_feedback.specific_recommendations:
-            for i, rec in enumerate(structured_feedback.specific_recommendations[:3], 1):
-                # Clean up any existing formatting
-                clean_rec = rec.strip()
-                if clean_rec.startswith(('-', '•')):
-                    clean_rec = clean_rec[1:].strip()
-                output_parts.append(f"{i}. {clean_rec}")
-        else:
-            output_parts.append("1. Practice shadow swings to improve muscle memory")
-            output_parts.append("2. Focus on consistent form during training")
-        output_parts.append("")
-        
-        # Target Metrics - ensure we always complete this section
-        output_parts.append("TARGET METRICS:")
-        if structured_feedback.target_metrics:
-            for metric, value in structured_feedback.target_metrics.items():
-                metric_name = metric.replace('target_', '').replace('_', ' ').title()
-                
-                if isinstance(value, float):
-                    # Format based on metric type
-                    if 'angle' in metric.lower():
-                        output_parts.append(f"- {metric_name}: {value:.1f}°")
-                    elif 'time' in metric.lower():
-                        output_parts.append(f"- {metric_name}: {value:.2f}s")
-                    elif 'height' in metric.lower():
-                        output_parts.append(f"- {metric_name}: {value:.1f}m")
-                    elif any(word in metric.lower() for word in ['power', 'accuracy', 'consistency', 'transfer']):
-                        output_parts.append(f"- {metric_name}: {value:.0f}%")
-                    else:
-                        output_parts.append(f"- {metric_name}: {value:.1f}")
-                else:
-                    output_parts.append(f"- {metric_name}: {value}")
-        else:
-            # Fallback targets - this should never happen now
-            output_parts.append("- Focus on maintaining consistent form and timing")
-        
-        return "\n".join(output_parts)
-
-def generate_feedback(analysis_summary: dict) -> str:
-    """Enhanced feedback generation with structured output and fallback"""
-    if not analysis_summary or analysis_summary.get('status') != 'complete':
-        return "Feedback cannot be generated: Analysis is incomplete or missing."
-    
-    generator = FeedbackGenerator()
-    
-    try:
-        # Extract structured metrics
-        metrics = generator.extract_metrics(analysis_summary)
-        
-        # Read context if enabled
-        context = generator.read_context_file() if CONTEXT_ENABLED else ""
-        
-        # Generate structured prompts
-        system_prompt, user_prompt = generator.generate_structured_prompt(metrics, context)
-        
-        # Call Ollama API with retries
-        response_content = None
-        for attempt in range(MAX_RETRIES):
-            try:
-                logger.info(f"Attempting to generate feedback (attempt {attempt + 1}/{MAX_RETRIES})")
-                
-                response = ollama.chat(
-                    model=OLLAMA_MODEL_ID,
-                    messages=[
-                        {'role': 'system', 'content': system_prompt},
-                        {'role': 'user', 'content': user_prompt}
-                    ]
-                )
-                
-                if response and 'message' in response and 'content' in response['message']:
-                    response_content = response['message']['content'].strip()
-                    # Check if response seems complete (not cut off)
-                    # Look for common cutoff indicators
-                    is_complete = (
-                        len(response_content) > 100 and  # Minimum reasonable length
-                        not response_content.endswith((':', 'TARGET', 'METRICS', 'RECOMMEND')) and
-                        not response_content.rstrip().endswith(('TARGET METRICS:', 'PRACTICE RECOMMENDATIONS:'))
-                    )
-                    
-                    if is_complete:
-                        logger.info(f"Received complete response: {len(response_content)} chars")
-                        break
-                    else:
-                        logger.warning(f"Response appears incomplete on attempt {attempt + 1}: {len(response_content)} chars, ends with: '{response_content[-50:]}'")
-                else:
-                    logger.warning(f"Empty response on attempt {attempt + 1}")
-                    
-            except ollama.ResponseError as e:
-                logger.error(f"Ollama API error on attempt {attempt + 1}: {e.error}")
-                if attempt == MAX_RETRIES - 1:
-                    # Use fallback if all attempts fail
-                    return _generate_fallback_feedback(metrics)
-            except Exception as e:
-                logger.error(f"Unexpected error on attempt {attempt + 1}: {e}")
-                if attempt == MAX_RETRIES - 1:
-                    return _generate_fallback_feedback(metrics)
-        
-        if not response_content or len(response_content) < 100:
-            logger.warning("No valid response received, using fallback")
-            return _generate_fallback_feedback(metrics)
-        
-        # Post-process response to handle incomplete responses
-        response_content = _fix_incomplete_response(response_content, metrics)
-        
-        # Parse and structure the response
-        structured_feedback = generator.parse_ai_response(response_content, metrics)
-        
-        # Format final output
-        formatted_output = generator.format_output(structured_feedback)
-        
-        # Ensure output is complete and not empty
-        if not formatted_output.strip() or not _is_output_complete(formatted_output):
-            logger.warning("Incomplete formatted output, using fallback")
-            return _generate_fallback_feedback(metrics)
-        
-        logger.info("Successfully generated structured feedback")
-        return formatted_output
-        
-    except Exception as e:
-        logger.error(f"Error in feedback generation pipeline: {e}")
-        # Try to generate fallback feedback
-        try:
-            metrics = generator.extract_metrics(analysis_summary)
-            return _generate_fallback_feedback(metrics)
-        except:
-            return f"Feedback generation failed due to an unexpected error: {e}"
-
-def _generate_fallback_feedback(metrics: FeedbackMetrics) -> str:
-    """Generate simple fallback feedback when AI fails"""
-    output_parts = []
-    
-    output_parts.append("OVERALL ASSESSMENT:")
-    shot_type = metrics.shot_type or "shot"
-    
-    if metrics.grip_angle_difference and abs(metrics.grip_angle_difference) > 5:
-        assessment = f"Your {shot_type} technique shows room for improvement, particularly in grip positioning."
-    elif metrics.timing_preparation and metrics.timing_preparation > 0.8:
-        assessment = f"Your {shot_type} preparation timing needs to be more efficient for better shot execution."
-    else:
-        assessment = f"Your {shot_type} technique is generally good with minor adjustments needed."
-    
-    output_parts.append(assessment)
-    output_parts.append("")
-    
-    output_parts.append("KEY IMPROVEMENT AREAS:")
-    improvement_count = 1
-    
-    if metrics.grip_angle_difference and abs(metrics.grip_angle_difference) > 5:
-        output_parts.append(f"{improvement_count}. Adjust grip angle from {metrics.grip_angle_current:.1f}° to {metrics.grip_angle_ideal:.1f}°")
-        improvement_count += 1
-    
-    if metrics.timing_preparation and metrics.timing_preparation > 0.8:
-        output_parts.append(f"{improvement_count}. Reduce preparation time from {metrics.timing_preparation:.2f}s to 0.6-0.8s")
-        improvement_count += 1
-    
-    if improvement_count == 1:
-        output_parts.append("1. Continue practicing to maintain current good form")
-    
-    output_parts.append("")
-    
-    output_parts.append("PRACTICE RECOMMENDATIONS:")
-    output_parts.append("1. Practice shadow swings focusing on grip positioning")
-    output_parts.append("2. Work on smoother, faster preparation movements")
-    output_parts.append("")
-    
-    # Always include target metrics in fallback (this section is now fixed)
-    output_parts.append("TARGET METRICS:")
-    
-    # Add grip angle target if available
-    if metrics.grip_angle_ideal:
-        output_parts.append(f"- Grip Angle: {metrics.grip_angle_ideal:.1f}°")
-    else:
-        # Default targets based on shot type
-        shot_type = metrics.shot_type or 'smash'
-        if shot_type == 'smash':
-            output_parts.append("- Grip Angle: 15.0°")
-            output_parts.append("- Power Transfer: 85%")
-        elif shot_type == 'clear':
-            output_parts.append("- Grip Angle: 20.0°")
-            output_parts.append("- Arc Height: 4.5m")
-        elif shot_type == 'drop':
-            output_parts.append("- Grip Angle: 12.0°")
-            output_parts.append("- Control Accuracy: 90%")
-        else:
-            output_parts.append("- Consistency: 80%")
-    
-    # Add timing target if we have timing issues
-    if metrics.timing_preparation and metrics.timing_preparation > 0.8:
-        output_parts.append("- Preparation Time: 0.7s")
-    
-    return "\n".join(output_parts)
-
-def _fix_incomplete_response(response: str, metrics: FeedbackMetrics) -> str:
-    """Fix incomplete AI responses by adding missing sections"""
-    # Check if response ends abruptly
-    response = response.strip()
-    
-    # If response ends with incomplete section headers, truncate to last complete section
-    incomplete_endings = [
-        'TARGET METRICS:',
-        'PRACTICE RECOMMENDATIONS:',
-        'KEY IMPROVEMENT AREAS:',
-        'SPECIFIC RECOMMENDATIONS:',
-        'TARGET',
-        'PRACTICE',
-        'KEY'
+def build_llama_server_command(
+    model_path: str,
+    offload_gpu: bool = True,
+    port: int = 8080,
+    mmproj_path: Optional[str] = None,
+    ctx_size: int = NUM_CTX,
+    image_max_tokens: int = 128,
+    api_key: Optional[str] = None,
+    host: str = "127.0.0.1",
+) -> List[str]:
+    """
+    Build the recommended llama-server CLI command for Qwen3.5-4B Vision.
+    Binds to localhost by default and supports optional API key auth + KV cache reuse.
+    """
+    cmd = [
+        "llama-server",
+        "-m",
+        model_path,
+        "-ngl",
+        "99" if offload_gpu else "0",
+        "-c",
+        str(ctx_size),
+        "--parallel",
+        "1",
+        "--cache-reuse",
+        "256",
+        "--host",
+        str(host),
+        "--port",
+        str(port),
     ]
-    
-    for ending in incomplete_endings:
-        if response.endswith(ending):
-            # Find the last complete section before this
-            lines = response.split('\n')
-            for i in range(len(lines) - 1, -1, -1):
-                line = lines[i].strip()
-                if line and not any(end in line for end in incomplete_endings):
-                    # Keep everything up to this line
-                    response = '\n'.join(lines[:i+1])
-                    break
-            break
-    
-    return response
+    if api_key:
+        cmd.extend(["--api-key", str(api_key)])
+    if mmproj_path:
+        cmd.extend(["--mmproj", mmproj_path, "--image-max-tokens", str(image_max_tokens)])
+    return cmd
 
-def _is_output_complete(output: str) -> bool:
-    """Check if the formatted output appears complete"""
-    # Check for empty sections that might indicate incomplete processing
-    lines = output.split('\n')
-    
-    # Look for section headers followed immediately by another section header (indicating empty section)
-    section_headers = ['OVERALL ASSESSMENT:', 'KEY IMPROVEMENT AREAS:', 'PRACTICE RECOMMENDATIONS:', 'TARGET METRICS:']
-    
-    for i, line in enumerate(lines):
-        if line.strip() in section_headers:
-            # Check if this section has content
-            has_content = False
-            for j in range(i + 1, len(lines)):
-                next_line = lines[j].strip()
-                if not next_line:  # Empty line
-                    continue
-                elif next_line in section_headers:  # Next section found
-                    break
-                else:  # Found content
-                    has_content = True
-                    break
-            
-            # If OVERALL ASSESSMENT or KEY IMPROVEMENT AREAS is empty, consider incomplete
-            if not has_content and line.strip() in ['OVERALL ASSESSMENT:', 'KEY IMPROVEMENT AREAS:']:
-                return False
-    
-    # Basic completeness check - should have at least assessment and one improvement
-    return ('OVERALL ASSESSMENT:' in output and 
-            ('KEY IMPROVEMENT AREAS:' in output or 'PRACTICE RECOMMENDATIONS:' in output))
+
+def _resolve_angle_differences(
+    analysis_summary: Dict[str, Any],
+    angles_key: str = "angles",
+    ideal_key: str = "ideal_angles",
+    diff_key: str = "angle_differences",
+) -> Dict[str, float]:
+    """
+    Return phase angle differences, backfilling any missing/None phases
+    from actual minus ideal angles when both numeric values are present.
+    """
+    existing = analysis_summary.get(diff_key)
+    resolved: Dict[str, float] = {}
+    if isinstance(existing, dict):
+        for phase, diff in existing.items():
+            if isinstance(diff, (int, float)):
+                resolved[phase] = round(float(diff), 2)
+
+    angles = analysis_summary.get(angles_key)
+    ideal_angles = analysis_summary.get(ideal_key)
+    if isinstance(angles, dict) and isinstance(ideal_angles, dict):
+        for phase, actual in angles.items():
+            if phase in resolved:
+                continue
+            ideal = ideal_angles.get(phase)
+            if isinstance(actual, (int, float)) and isinstance(ideal, (int, float)):
+                resolved[phase] = round(float(actual) - float(ideal), 2)
+
+    return resolved
+
+
+def needs_coaching_cue(analysis_summary: Dict[str, Any]) -> bool:
+    """
+    Threshold gate: call the LLM when any elbow, shoulder, timing, or 3D footwork
+    metric falls outside target ranges, skipping only genuinely clean shots.
+    """
+    if analysis_summary.get("within_threshold") is False:
+        return True
+
+    angle_differences = _resolve_angle_differences(analysis_summary)
+    if angle_differences:
+        shot_type = str(analysis_summary.get("shot_type", "")).lower()
+        phase_tolerances = SHOT_TOLERANCES.get(shot_type, {})
+        for phase, diff in angle_differences.items():
+            tol = phase_tolerances.get(phase, DEFAULT_TOLERANCE)
+            if abs(diff) > tol:
+                return True
+
+    # Also trigger full coaching breakdown on shoulder, timing, or 3D footwork flaws
+    diagnoses = build_biomechanical_diagnoses(analysis_summary)
+    if diagnoses.get("timing_flags") or diagnoses.get("footwork_flags"):
+        return True
+    for k, v in diagnoses.items():
+        if k.endswith("_shoulder"):
+            return True
+        if k.endswith("_elbow") and isinstance(v, dict) and v.get("status") not in (None, "on_target"):
+            return True
+
+    if angle_differences:
+        return False
+
+    if analysis_summary.get("within_threshold") is True:
+        return False
+
+    return True
+
+
+def strip_raw_arrays(obj: Any) -> Any:
+    """
+    Recursively strip raw coordinate/trajectory arrays and None values,
+    rounding floats to 2 decimal places to keep prompt tokens minimal.
+    """
+    if isinstance(obj, dict):
+        cleaned = {}
+        for k, v in obj.items():
+            if k in _RAW_ARRAY_KEYS or v is None:
+                continue
+            stripped = strip_raw_arrays(v)
+            if stripped is None or stripped == {} or stripped == []:
+                continue
+            cleaned[k] = stripped
+        return cleaned
+
+    if isinstance(obj, (list, tuple)):
+        if not obj:
+            return None
+        # Drop nested coordinate sequences like [[x, y], ...] or (x, y, z) lists
+        if any(isinstance(item, (list, tuple)) for item in obj):
+            return None
+        # Drop long numeric arrays (>4 elements) representing time-series/raw vectors
+        if len(obj) > 4 and all(isinstance(item, (int, float)) for item in obj):
+            return None
+        items = [strip_raw_arrays(item) for item in obj]
+        items = [item for item in items if item is not None]
+        return items if items else None
+
+    if isinstance(obj, float):
+        return round(obj, 2)
+
+    return obj
+
+
+def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Deterministically classify joint deltas, timing, 3D footwork, and court position
+    in Python so local VLMs never invert directional cues.
+    """
+    diagnoses: Dict[str, Any] = {}
+    angles = analysis_summary.get("angles") or {}
+    ideal_angles = analysis_summary.get("ideal_angles") or {}
+    angle_diffs = _resolve_angle_differences(analysis_summary)
+
+    for phase, diff in angle_diffs.items():
+        actual = angles.get(phase)
+        ideal = ideal_angles.get(phase)
+        if diff < -12.0:
+            label = "cramped_too_bent"
+            cue = f"open/unfold elbow by ~{abs(diff):.1f} deg toward {ideal} deg (currently too bent at {actual} deg)"
+        elif diff > 12.0:
+            label = "over_extended_locked" if (isinstance(actual, (int, float)) and actual >= 174.0) else "too_straight_stiff"
+            cue = f"relax/bend elbow by ~{abs(diff):.1f} deg down toward {ideal} deg (avoid locking straight at {actual} deg)"
+        else:
+            label = "on_target"
+            cue = f"maintain current {actual} deg alignment near {ideal} deg target"
+        diagnoses[f"{phase}_elbow"] = {
+            "status": label,
+            "diff_deg": diff,
+            "cue": cue,
+        }
+
+    # Shoulder elevation deltas
+    shoulder_diffs = _resolve_angle_differences(
+        analysis_summary,
+        angles_key="shoulder_angles",
+        ideal_key="ideal_shoulder_angles",
+        diff_key="shoulder_differences",
+    )
+    for phase, sdiff in shoulder_diffs.items():
+        if abs(sdiff) > 15.0:
+            s_status = "excessive_shoulder_raise" if sdiff > 0 else "low_elbow_drop"
+            s_cue = "lower hitting shoulder slightly" if sdiff > 0 else "raise hitting elbow higher at shoulder height"
+            diagnoses[f"{phase}_shoulder"] = {"status": s_status, "diff_deg": sdiff, "cue": s_cue}
+
+    # Timing checks
+    timing = analysis_summary.get("timing") or {}
+    prep_t = timing.get("preparation_time")
+    follow_t = timing.get("follow_through_time")
+    timing_flags = []
+    if isinstance(prep_t, (int, float)) and prep_t < 0.15:
+        timing_flags.append(f"rushed_preparation ({prep_t:.2f}s < 0.15s)")
+    if isinstance(follow_t, (int, float)) and follow_t < 0.12:
+        timing_flags.append(f"abrupt_follow_through_stop ({follow_t:.2f}s < 0.12s — let arm decelerate across body)")
+    if timing_flags:
+        diagnoses["timing_flags"] = timing_flags
+
+    # InstantHMR 3D lower-body / footwork checks
+    footwork = (analysis_summary.get("footwork_3d") or {}).get("phases") or {}
+    hit_fw = footwork.get("hit") or footwork.get("pre_hit") or {}
+    if isinstance(hit_fw, dict) and hit_fw:
+        fw_flags = []
+        r_knee = hit_fw.get("right_knee_angle_3d")
+        l_knee = hit_fw.get("left_knee_angle_3d")
+        knees = [k for k in (l_knee, r_knee) if isinstance(k, (int, float))]
+        if knees:
+            min_knee = min(knees)
+            if min_knee > 162.0:
+                fw_flags.append(f"stiff_legs (min knee {min_knee:.1f} deg > 162 deg — bend knees more to load lower body)")
+            elif min_knee < 82.0:
+                fw_flags.append(f"deep_knee_collapse ({min_knee:.1f} deg < 82 deg — keep knee over midfoot)")
+        stance_w = hit_fw.get("stance_width_m")
+        if isinstance(stance_w, (int, float)) and stance_w < 0.35:
+            fw_flags.append(f"narrow_stance ({stance_w:.2f}m < 0.35m — widen base for lateral stability)")
+        twist = hit_fw.get("hip_shoulder_separation_deg")
+        if isinstance(twist, (int, float)) and twist < 12.0:
+            fw_flags.append(f"limited_hip_shoulder_rotation ({twist:.1f} deg — coil hips/shoulders before swing)")
+        above_head = hit_fw.get("contact_above_head_m")
+        if isinstance(above_head, (int, float)) and above_head < 0.10:
+            fw_flags.append(f"low_contact_height ({above_head:.2f}m above nose — reach higher at impact)")
+        heel_lift = hit_fw.get("heel_lift_m")
+        if isinstance(heel_lift, (int, float)) and heel_lift < -0.02:
+            fw_flags.append(f"flat_footed_heels ({heel_lift:.3f}m — stay lighter on balls of feet)")
+        if fw_flags:
+            diagnoses["footwork_flags"] = fw_flags
+
+    # 3D court world checks
+    cw = analysis_summary.get("court_world_3d")
+    if isinstance(cw, dict) and cw.get("enabled"):
+        phase_pos = (cw.get("phase_positions") or {}).get("hit") or {}
+        diagnoses["court_summary"] = {
+            "hit_zone": phase_pos.get("zone") or cw.get("dominant_zone"),
+            "travel_m": cw.get("footwork_travel_m"),
+        }
+
+    return diagnoses
+
+
+def prepare_metrics_payload(analysis_summary: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Extract compact pre-calculated summary metrics from analysis_summary,
+    stripping raw frame-by-frame coordinate arrays and attaching deterministic diagnoses.
+    """
+    cleaned = strip_raw_arrays(analysis_summary)
+    if not isinstance(cleaned, dict):
+        return {}
+    backfilled_diffs = _resolve_angle_differences(analysis_summary)
+    if backfilled_diffs:
+        cleaned["angle_differences"] = backfilled_diffs
+    backfilled_shoulder_diffs = _resolve_angle_differences(
+        analysis_summary,
+        angles_key="shoulder_angles",
+        ideal_key="ideal_shoulder_angles",
+        diff_key="shoulder_differences",
+    )
+    if backfilled_shoulder_diffs:
+        cleaned["shoulder_differences"] = backfilled_shoulder_diffs
+
+    diagnoses = build_biomechanical_diagnoses(analysis_summary)
+    if diagnoses:
+        cleaned["diagnoses"] = diagnoses
+
+    # Keep court_region if court_calibration is present while omitting homography/points
+    court_cal = analysis_summary.get("court_calibration")
+    if isinstance(court_cal, dict) and court_cal.get("court_region"):
+        cleaned["court_region"] = court_cal["court_region"]
+        cleaned.pop("court_calibration", None)
+    return cleaned
+
+
+def _load_bgr_image(img_or_path: Any) -> Optional[np.ndarray]:
+    if img_or_path is None:
+        return None
+    if isinstance(img_or_path, np.ndarray) and img_or_path.size > 0:
+        return img_or_path
+    if isinstance(img_or_path, str) and os.path.exists(img_or_path):
+        img = cv2.imread(img_or_path)
+        if img is not None and img.size > 0:
+            return img
+    return None
+
+
+def _encode_image_b64(img_or_path: Any, max_dim: int = 384, quality: int = 78) -> Optional[str]:
+    """Encode an OpenCV BGR ndarray or image file path as resized base64 JPEG."""
+    img = _load_bgr_image(img_or_path)
+    if img is None:
+        return None
+
+    h, w = img.shape[:2]
+    scale = min(1.0, float(max_dim) / float(max(h, w, 1)))
+    if scale < 1.0:
+        img = cv2.resize(img, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))))
+    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        return None
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def _build_keyframe_triptych(
+    labeled_items: List[tuple],
+    panel_w: int = 256,
+    panel_h: int = 192,
+    quality: int = 78,
+) -> Optional[str]:
+    """Stitch 2-3 keyframes side-by-side into one labeled triptych (~3x fewer vision tokens)."""
+    header_h = 20
+    panels: List[np.ndarray] = []
+    for label, raw in labeled_items:
+        img = _load_bgr_image(raw)
+        if img is None:
+            continue
+        resized = cv2.resize(img, (panel_w, panel_h))
+        panel = np.full((panel_h + header_h, panel_w, 3), (18, 24, 38), dtype=np.uint8)
+        panel[header_h:, :] = resized
+        cv2.putText(panel, label, (8, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (240, 248, 255), 1, cv2.LINE_AA)
+        panels.append(panel)
+    if not panels:
+        return None
+    if len(panels) == 1:
+        return _encode_image_b64(panels[0][header_h:, :], max_dim=384, quality=quality)
+    strip = np.concatenate(panels, axis=1)
+    ok, buf = cv2.imencode(".jpg", strip, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+    if not ok:
+        return None
+    return base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def _encode_keyframes(keyframe_images: Optional[Any]) -> List[str]:
+    """Encode pre_hit, hit, follow_through frames separately at full clarity (max_dim=384 each)."""
+    if not keyframe_images:
+        return []
+    ordered_items: List[Any] = []
+    if isinstance(keyframe_images, dict):
+        for k in ("pre_hit", "hit", "follow_through"):
+            if keyframe_images.get(k) is not None:
+                ordered_items.append(keyframe_images[k])
+    elif isinstance(keyframe_images, Sequence) and not isinstance(keyframe_images, (str, bytes)):
+        ordered_items = list(keyframe_images)[:3]
+
+    encoded: List[str] = []
+    for item in ordered_items:
+        b64 = _encode_image_b64(item, max_dim=384, quality=78)
+        if b64:
+            encoded.append(b64)
+    return encoded
+
+
+def _call_llama_server(minified_json: str, encoded_images: Optional[List[str]] = None) -> str:
+    """Call llama-server OpenAI-compatible chat completions endpoint (multimodal if images provided)."""
+    if encoded_images:
+        user_content: Any = [{"type": "text", "text": minified_json}]
+        for b64 in encoded_images:
+            user_content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                }
+            )
+    else:
+        user_content = minified_json
+
+    payload = {
+        "model": LLAMA_MODEL_ID,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+        "temperature": 0.25,
+        "top_p": 0.85,
+        "top_k": 20,
+        "presence_penalty": 0.0,
+        "repetition_penalty": 1.05,
+        "max_tokens": MAX_TOKENS,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    api_key = os.environ.get("LLAMA_API_KEY", "").strip()
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+    post_kwargs: Dict[str, Any] = {"json": payload, "timeout": REQUEST_TIMEOUT}
+    if headers:
+        post_kwargs["headers"] = headers
+
+    resp = requests.post(LLAMA_URL, **post_kwargs)
+    if encoded_images and resp.status_code in (400, 501):
+        # Text-only retry if active llama-server lacks --mmproj support
+        payload["messages"][1]["content"] = minified_json
+        resp = requests.post(LLAMA_URL, **post_kwargs)
+    resp.raise_for_status()
+    return resp.json()["choices"][0]["message"]["content"].strip()
+
+
+def _call_ollama_chat(minified_json: str, encoded_images: Optional[List[str]] = None) -> str:
+    """Fallback call to Ollama /api/chat with thinking disabled and num_ctx=4096."""
+    user_msg: Dict[str, Any] = {"role": "user", "content": minified_json}
+    if encoded_images:
+        user_msg["images"] = encoded_images
+
+    payload = {
+        "model": OLLAMA_MODEL_ID,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            user_msg,
+        ],
+        "stream": False,
+        "think": False,
+        "options": {
+            "num_ctx": NUM_CTX,
+            "temperature": 0.25,
+            "top_p": 0.85,
+            "top_k": 20,
+            "presence_penalty": 0.0,
+            "repeat_penalty": 1.05,
+            "num_predict": MAX_TOKENS,
+        },
+    }
+    resp = requests.post(OLLAMA_CHAT_URL, json=payload, timeout=REQUEST_TIMEOUT)
+    resp.raise_for_status()
+    return resp.json()["message"]["content"].strip()
+
+
+def get_coaching_cue(
+    metrics_dict: Dict[str, Any],
+    keyframe_images: Optional[Any] = None,
+) -> str:
+    """
+    Strip raw arrays, attach deterministic diagnoses, minify JSON, and query local
+    Qwen3.5-4B Vision via llama-server (with automatic fallback to Ollama /api/chat).
+    """
+    cleaned = prepare_metrics_payload(metrics_dict)
+    minified_json = json.dumps(cleaned, separators=(",", ":"))
+    encoded_images = _encode_keyframes(keyframe_images)
+    try:
+        return _call_llama_server(minified_json, encoded_images=encoded_images)
+    except requests.RequestException:
+        return _call_ollama_chat(minified_json, encoded_images=encoded_images)
+
+
+def generate_feedback(
+    analysis_summary: Dict[str, Any],
+    keyframe_images: Optional[Any] = None,
+) -> str:
+    """
+    Generate detailed biomechanical coaching feedback from analysis_summary
+    and optional keyframe images. Skips LLM inference on clean shots.
+    """
+    if not analysis_summary or analysis_summary.get("status") != "complete":
+        return "Feedback cannot be generated: Analysis is incomplete or missing."
+
+    if not needs_coaching_cue(analysis_summary):
+        return "Clean shot: all measured joint angles are within target ranges."
+
+    try:
+        return get_coaching_cue(analysis_summary, keyframe_images=keyframe_images)
+    except requests.RequestException as e:
+        print(f"[CoachingLLM] Local server request failed: {e}")
+        return "Feedback generation failed: local coaching server unavailable."
+    except Exception as e:
+        print(f"[CoachingLLM] Unexpected feedback error: {e}")
+        return "Feedback generation failed due to an unexpected error."
+
+
+_SECTION_PATTERN = re.compile(
+    r"(?:^|\n)\s*(?:\*\*|#+\s*)?"
+    r"(Overall Assessment|Phase(?:\s*&\s*Visual)?\s*Breakdown|Footwork(?:\s*&\s*Court Positioning)?|Key Adjustments|Practice Drill)"
+    r"\s*(?:\*\*)?\s*:\s*",
+    re.IGNORECASE,
+)
+
+
+def parse_coaching_feedback(raw_text: str) -> Dict[str, Any]:
+    """
+    Parse structured plain-text coaching sections into clean UI buckets
+    (overall assessment, phase cards, footwork summary, numbered adjustments, and drill).
+    """
+    text = (raw_text or "").strip()
+    if not text:
+        return {"is_structured": False, "raw": ""}
+
+    matches = list(_SECTION_PATTERN.finditer(text))
+    if len(matches) < 2:
+        return {"is_structured": False, "raw": text}
+
+    buckets: Dict[str, str] = {}
+    for idx, match in enumerate(matches):
+        header = match.group(1).lower()
+        start = match.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        body = text[start:end].strip()
+        if "overall" in header:
+            buckets["overall"] = body
+        elif "phase" in header:
+            buckets["phase_block"] = body
+        elif "footwork" in header:
+            buckets["footwork"] = body
+        elif "adjustment" in header:
+            buckets["adjustments_block"] = body
+        elif "drill" in header:
+            buckets["drill"] = body
+
+    phases: List[Dict[str, str]] = []
+    phase_block = buckets.get("phase_block", "")
+    if phase_block:
+        phase_re = re.compile(
+            r"(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(Pre-Hit|Hit|Follow-Through(?:\s*&\s*Timing)?)(?:\*\*)?\s*:\s*",
+            re.IGNORECASE,
+        )
+        p_matches = list(phase_re.finditer(phase_block))
+        for idx, pm in enumerate(p_matches):
+            raw_label = pm.group(1).strip()
+            p_start = pm.end()
+            p_end = p_matches[idx + 1].start() if idx + 1 < len(p_matches) else len(phase_block)
+            p_text = phase_block[p_start:p_end].strip()
+            low = raw_label.lower()
+            key = "pre_hit" if "pre" in low else ("follow_through" if "follow" in low else "hit")
+            phases.append({"key": key, "label": raw_label, "text": p_text})
+
+    adjustments: List[str] = []
+    adj_block = buckets.get("adjustments_block", "")
+    if adj_block:
+        # Split by numbered items ("1. "), bullets ("- "), or sentences when LLM emits one paragraph
+        numbered = re.split(r"(?:^|\n)\s*\d+[\.\)]\s+", adj_block)
+        items = [part.strip() for part in numbered if part.strip()]
+        if len(items) <= 1:
+            line_items = [re.sub(r"^[-*•]\s*", "", ln).strip() for ln in adj_block.splitlines() if ln.strip()]
+            if len(line_items) > 1:
+                items = line_items
+            else:
+                sentence_items = [s.strip() for s in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", adj_block) if s.strip()]
+                items = sentence_items if len(sentence_items) > 1 else line_items
+        adjustments = items
+
+    return {
+        "is_structured": True,
+        "overall": buckets.get("overall", ""),
+        "phases": phases,
+        "footwork": buckets.get("footwork", ""),
+        "adjustments": adjustments,
+        "drill": buckets.get("drill", ""),
+        "raw": text,
+    }
