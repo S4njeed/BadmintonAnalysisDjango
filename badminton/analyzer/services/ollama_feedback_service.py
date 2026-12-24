@@ -20,8 +20,8 @@ OLLAMA_CHAT_URL = os.environ.get("OLLAMA_CHAT_URL", "http://localhost:11434/api/
 OLLAMA_MODEL_ID = os.environ.get("OLLAMA_MODEL_ID", "qwen3.5:4b")
 REQUEST_TIMEOUT = float(os.environ.get("COACHING_LLM_TIMEOUT", "45"))
 
-NUM_CTX = 2048
-MAX_TOKENS = 640
+NUM_CTX = 4096
+MAX_TOKENS = 768
 
 SYSTEM_PROMPT = """You are an elite badminton biomechanics and footwork coach analyzing BOTH (a) minified shot/footwork JSON with deterministic Python `diagnoses` AND (b) the attached keyframe images (ordered: pre_hit, hit, follow_through when present).
 
@@ -60,8 +60,17 @@ _RAW_ARRAY_KEYS = {
     "points",
     "homography",
     "ai_feedback",
+    "ai_feedback_status",
     "player_trail",
     "overlay_telemetry",
+    "video_width",
+    "video_height",
+    "output_mode",
+    "dominant_hand_requested",
+    "pose_backend",
+    "raw_detections",
+    "smoothed_detections",
+    "outliers_rejected",
 }
 
 
@@ -267,6 +276,7 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
     hit_fw = footwork.get("hit") or footwork.get("pre_hit") or {}
     if isinstance(hit_fw, dict) and hit_fw:
         fw_flags = []
+        fw_strengths = []
         r_knee = hit_fw.get("right_knee_angle_3d")
         l_knee = hit_fw.get("left_knee_angle_3d")
         knees = [k for k in (l_knee, r_knee) if isinstance(k, (int, float))]
@@ -277,11 +287,17 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
             elif min_knee < 82.0:
                 fw_flags.append(f"deep_knee_collapse ({min_knee:.1f} deg < 82 deg — keep knee over midfoot)")
         stance_w = hit_fw.get("stance_width_m")
-        if isinstance(stance_w, (int, float)) and stance_w < 0.35:
-            fw_flags.append(f"narrow_stance ({stance_w:.2f}m < 0.35m — widen base for lateral stability)")
+        if isinstance(stance_w, (int, float)):
+            if stance_w < 0.35:
+                fw_flags.append(f"narrow_stance ({stance_w:.2f}m < 0.35m — widen base for lateral stability)")
+            else:
+                fw_strengths.append(f"stance_width_ok ({stance_w:.2f}m >= 0.35m — solid base, NOT narrow)")
         twist = hit_fw.get("hip_shoulder_separation_deg")
-        if isinstance(twist, (int, float)) and twist < 12.0:
-            fw_flags.append(f"limited_hip_shoulder_rotation ({twist:.1f} deg — coil hips/shoulders before swing)")
+        if isinstance(twist, (int, float)):
+            if twist < 12.0:
+                fw_flags.append(f"limited_hip_shoulder_rotation ({twist:.1f} deg — coil hips/shoulders before swing)")
+            else:
+                fw_strengths.append(f"hip_shoulder_coil_ok ({twist:.1f} deg — good torso rotation)")
         above_head = hit_fw.get("contact_above_head_m")
         if isinstance(above_head, (int, float)) and above_head < 0.10:
             fw_flags.append(f"low_contact_height ({above_head:.2f}m above nose — reach higher at impact)")
@@ -290,6 +306,8 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
             fw_flags.append(f"flat_footed_heels ({heel_lift:.3f}m — stay lighter on balls of feet)")
         if fw_flags:
             diagnoses["footwork_flags"] = fw_flags
+        if fw_strengths:
+            diagnoses["footwork_strengths"] = fw_strengths
 
     # 3D court world checks
     cw = analysis_summary.get("court_world_3d")

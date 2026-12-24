@@ -97,7 +97,7 @@ class Qwen35CoachingTests(SimpleTestCase):
         self.assertEqual(payload["top_k"], 20)
         self.assertEqual(payload["presence_penalty"], 0.0)
         self.assertEqual(payload["repetition_penalty"], 1.05)
-        self.assertEqual(payload["max_tokens"], 640)
+        self.assertEqual(payload["max_tokens"], 768)
         self.assertEqual(payload["chat_template_kwargs"], {"enable_thinking": False})
 
         user_content = payload["messages"][1]["content"]
@@ -128,8 +128,8 @@ class Qwen35CoachingTests(SimpleTestCase):
         ollama_payload = mock_post.call_args_list[1][1]["json"]
         self.assertEqual(ollama_payload["model"], "qwen3.5:4b")
         self.assertIs(ollama_payload["think"], False)
-        self.assertEqual(ollama_payload["options"]["num_ctx"], 2048)
-        self.assertEqual(ollama_payload["options"]["num_predict"], 640)
+        self.assertEqual(ollama_payload["options"]["num_ctx"], 4096)
+        self.assertEqual(ollama_payload["options"]["num_predict"], 768)
         self.assertEqual(ollama_payload["options"]["temperature"], 0.25)
         self.assertEqual(ollama_payload["options"]["top_p"], 0.85)
 
@@ -175,7 +175,7 @@ class Qwen35CoachingTests(SimpleTestCase):
         )
         self.assertEqual(cpu_cmd[cpu_cmd.index("-ngl") + 1], "0")
         self.assertEqual(gpu_cmd[gpu_cmd.index("-ngl") + 1], "99")
-        self.assertEqual(cpu_cmd[cpu_cmd.index("-c") + 1], "2048")
+        self.assertEqual(cpu_cmd[cpu_cmd.index("-c") + 1], "4096")
         self.assertEqual(gpu_cmd[gpu_cmd.index("--mmproj") + 1], "mmproj-BF16.gguf")
         self.assertEqual(gpu_cmd[gpu_cmd.index("--image-max-tokens") + 1], "128")
         self.assertEqual(gpu_cmd[gpu_cmd.index("--cache-reuse") + 1], "256")
@@ -332,3 +332,22 @@ class AnalysisDetailContextTests(TestCase):
         self.assertIn("shuttle_launch", diag)
         self.assertEqual(diag["shuttle_launch"]["shuttle_speed_kmh"], 182.4)
         self.assertIn("flat_smash_angle", diag["shuttle_launch"]["cue"])
+
+    def test_diagnoses_emit_positive_footwork_strengths_and_ctx_4096(self):
+        from analyzer.services.ollama_feedback_service import (
+            MAX_TOKENS,
+            NUM_CTX,
+            build_biomechanical_diagnoses,
+        )
+
+        self.assertEqual(NUM_CTX, 4096)
+        self.assertGreaterEqual(MAX_TOKENS, 768)
+        diag = build_biomechanical_diagnoses({
+            "shot_type": "smash",
+            "footwork_3d": {"phases": {"hit": {"stance_width_m": 0.70, "hip_shoulder_separation_deg": 28.1}}},
+        })
+        strengths = diag.get("footwork_strengths") or []
+        flags = diag.get("footwork_flags") or []
+        self.assertTrue(any("stance_width_ok" in s for s in strengths))
+        self.assertTrue(any("hip_shoulder_coil_ok" in s for s in strengths))
+        self.assertFalse(any("narrow_stance" in f for f in flags))

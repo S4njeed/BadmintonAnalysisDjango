@@ -317,6 +317,9 @@ def compute_launch_metrics(
 
     vx = vy = None
     if isinstance(hit_event, dict) and hit_event.get("timestamp") is not None:
+        speed_ratio = hit_event.get("speed_ratio")
+        if isinstance(speed_ratio, (int, float)) and float(speed_ratio) < 0.35:
+            return empty
         hit_t = float(hit_event["timestamp"])
         hit_pts = [p for p in smoothed_traj if abs(float(p["timestamp"]) - hit_t) <= 0.025]
         anchor = min(smoothed_traj, key=lambda p: abs(float(p["timestamp"]) - hit_t)) if not hit_pts else hit_pts[0]
@@ -351,8 +354,9 @@ def compute_launch_metrics(
     src = "uncalibrated"
     if isinstance(pixels_per_meter, (int, float)) and math.isfinite(pixels_per_meter) and pixels_per_meter > 10.0:
         raw_kmh = (speed_px_s / float(pixels_per_meter)) * 3.6
-        speed_kmh = round(min(480.0, max(0.0, raw_kmh)), 1)
-        src = str(speed_source or "calibrated")
+        if raw_kmh >= 25.0:
+            speed_kmh = round(min(480.0, raw_kmh), 1)
+            src = str(speed_source or "calibrated")
 
     return {
         "shuttle_speed_kmh": speed_kmh,

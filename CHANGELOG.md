@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.5.1] - 2026-12-24
+
+### Fixed
+- **AI coaching mid-sentence truncation (`ollama_feedback_service.py`, `README.md`):** Raised local `Qwen3.5-4B Vision` context budget from `2048` to `4096` (`NUM_CTX = 4096`, `llama-server -c 4096`), raised completion cap from `512` to `768` (`MAX_TOKENS = 768`), and stripped non-coaching metadata keys (`video_width`, `video_height`, `output_mode`, `ai_feedback_status`, `dominant_hand_requested`, `pose_backend`, `raw_detections`, `smoothed_detections`, `outliers_rejected`) from the serialized payload so full 6-section coaching reports complete without truncation (`truncated = 0`).
+- **Positive footwork grounding (`ollama_feedback_service.py`):** Added explicit `diagnoses["footwork_strengths"]` tags (`stance_width_ok` for `>= 0.35 m`, `hip_shoulder_coil_ok` for `>= 12.0°`) so the LLM accurately recognizes solid footwork rather than mislabeling wide stances (e.g. `0.70 m`) as narrow.
+- **Launch-speed noise gating (`shuttle_trajectory_service.py`):** Suppressed stall/drift artifacts in `compute_launch_metrics()` when post-hit speed is `< 35%` of pre-hit speed (`speed_ratio < 0.35`) or calibrated speed is `< 25.0 km/h`, preventing bogus low-speed readings (e.g. `6.6 km/h`) from leaking into the UI or AI coaching prompt.
+- **Tests (`test_qwen_feedback.py`, `test_upgrades.py`):** Updated token-cap assertions and added unit tests covering positive footwork strength tags and launch-speed noise gating (`73 / 73` tests passing).
+
+---
+
 ## [2.5.0] - 2026-12-24
 
 ### Added
@@ -259,7 +269,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.1...HEAD
+[2.5.1]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.2.0...v2.3.0

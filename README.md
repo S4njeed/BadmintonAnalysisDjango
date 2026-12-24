@@ -2,7 +2,7 @@
 
 A Django web application for 3D badminton biomechanics, shuttlecock trajectory tracking, optional BWF court calibration, and local multimodal AI coaching.
 
-> Full version history (`v0.1.0` → `v2.1.0`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
+> Full version history (`v0.1.0` → `v2.5.1`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
 
@@ -37,7 +37,7 @@ A Django web application for 3D badminton biomechanics, shuttlecock trajectory t
 | **Analysis #8 End-to-End Runtime** | `~125s` | **`19.15s` cold / `7.23s` warm** | **`~17.3×` faster** |
 | **Media Storage (`badminton/media/`)** | `308.68 MiB` (`234` files) | **`47.76 MiB` (`43` files)** *(post-cleanup)* | **`-84.5%`** |
 | **Security Deploy Check (`DEBUG=False`)** | `12` vulnerabilities | **`0` warnings** | Hardened |
-| **Automated Verification Suite** | — | **`72 / 72` passed** *(incl. legacy `tests.py`)* | Passing |
+| **Automated Verification Suite** | — | **`73 / 73` passed** *(incl. legacy `tests.py`)* | Passing |
 
 Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG.md](CHANGELOG.md#200---2026-12-24)**.
 
@@ -108,7 +108,7 @@ $apiKey = ((Get-Content badminton\.env | Where-Object { $_ -like 'LLAMA_API_KEY=
 .\badminton\llm\llama-server\llama-server.exe `
   -m .\badminton\llm\models\Qwen3.5-4B-UD-Q4_K_XL.gguf `
   --mmproj .\badminton\llm\models\mmproj-BF16.gguf `
-  -ngl 99 -c 2048 --parallel 1 --image-max-tokens 128 `
+  -ngl 99 -c 4096 --parallel 1 --image-max-tokens 128 `
   --host 127.0.0.1 --port 8080 --api-key $apiKey
 ```
 

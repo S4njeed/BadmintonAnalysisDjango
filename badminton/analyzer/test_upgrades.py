@@ -1081,6 +1081,31 @@ class ShuttleLaunchMetricsTests(TestCase):
         self.assertIsNone(m_clear["shuttle_speed_kmh"])
         self.assertAlmostEqual(m_clear["attack_angle_deg"], -60.0, delta=0.5)
 
+        # Low speed_ratio stall/drift (e.g. Analysis #15 noise) is suppressed completely
+        noisy_traj = [
+            {"frame_idx": 0, "timestamp": 0.00, "x": 100.0, "y": 100.0, "vx": 10.0, "vy": 60.0, "speed_px_s": 60.8},
+            {"frame_idx": 1, "timestamp": 0.05, "x": 102.0, "y": 110.0, "vx": 40.0, "vy": 200.0, "speed_px_s": 204.0},
+        ]
+        m_noise = compute_launch_metrics(
+            noisy_traj,
+            hit_event={"timestamp": 0.00, "speed_ratio": 0.16},
+            pixels_per_meter=350.0,
+            speed_source="body_scale_est",
+        )
+        self.assertIsNone(m_noise["shuttle_speed_kmh"])
+        self.assertIsNone(m_noise["attack_angle_deg"])
+        self.assertEqual(m_noise["speed_source"], "uncalibrated")
+
+        # Implausibly slow calibrated speed (< 25 km/h) hides speed_kmh
+        m_slow = compute_launch_metrics(
+            noisy_traj,
+            hit_event={"timestamp": 0.00, "speed_ratio": 1.2},
+            pixels_per_meter=350.0,
+            speed_source="body_scale_est",
+        )
+        self.assertIsNone(m_slow["shuttle_speed_kmh"])
+        self.assertEqual(m_slow["speed_source"], "uncalibrated")
+
     def test_court_world_estimate_pixels_per_meter(self):
         from analyzer.services.court_world_3d_service import CourtWorld3D
 
