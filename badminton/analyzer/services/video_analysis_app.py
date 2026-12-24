@@ -2,26 +2,188 @@
 VideoAnalysisApp - Adapted for Django integration with AV1 codec support.
 Handles video processing and badminton technique analysis.
 """
+
 import json
 import os
+import shutil
 import subprocess
+import tempfile
 import time
 import cv2
 import numpy as np
 
-from typing import Dict, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any, Tuple
 from django.conf import settings
-from django.utils import timezone
 from django.core.files.base import ContentFile
-from ..models import AnalysisJob
+from ..models import compute_file_sha256
 from .badminton_pose_estimator import BadmintonVideoTracker
 from .ollama_feedback_service import generate_feedback # Import the feedback service
+
+_NVENC_AVAILABLE: Optional[bool] = None
+
+
+def _detect_nvenc_support() -> bool:
+    """Probe once per process whether FFmpeg h264_nvenc works with -bf 0 -g 10 at valid NVENC size."""
+    global _NVENC_AVAILABLE
+    if _NVENC_AVAILABLE is not None:
+        return _NVENC_AVAILABLE
+    try:
+        probe = subprocess.run(
+            [
+                'ffmpeg', '-hide_banner', '-loglevel', 'error',
+                '-f', 'lavfi', '-i', 'color=c=black:s=640x360:d=0.1',
+                '-c:v', 'h264_nvenc', '-preset', 'p4', '-g', '10', '-bf', '0',
+                '-f', 'null', '-',
+            ],
+            capture_output=True,
+            timeout=10,
+        )
+        _NVENC_AVAILABLE = probe.returncode == 0
+    except Exception:
+        _NVENC_AVAILABLE = False
+    print(f"[VideoEncoder] h264_nvenc available={_NVENC_AVAILABLE}")
+    return _NVENC_AVAILABLE
+
+
+_ALLOWED_CONTAINER_TOKENS = ('mp4', 'mov', 'm4a', '3gp', '3g2', 'mj2', 'avi', 'matroska', 'webm')
+
+
+def _probe_video_codec(input_path: str) -> Tuple[str, str]:
+    """Return (codec_name, pix_fmt) of the first video stream using protocol-restricted ffprobe."""
+    try:
+        res = subprocess.run(
+            [
+                'ffprobe', '-v', 'error',
+                '-protocol_whitelist', 'file,pipe',
+                '-select_streams', 'v:0',
+                '-show_entries', 'format=format_name:stream=codec_name,pix_fmt',
+                '-of', 'default=noprint_wrappers=1:nokey=1',
+                input_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode == 0:
+            lines = [ln.strip().lower() for ln in res.stdout.splitlines() if ln.strip()]
+            # ffprobe outputs stream lines first, then format_name (order can vary slightly; check tokens)
+            if any(any(tok in ln for tok in ('hls', 'concat', 'm3u', 'rtsp', 'rtmp', 'http')) for ln in lines):
+                return 'blocked', ''
+            codec = lines[0] if len(lines) >= 1 else ''
+            pix_fmt = lines[1] if len(lines) >= 2 else ''
+            fmt = lines[2] if len(lines) >= 3 else ''
+            if fmt and not any(tok in fmt for tok in _ALLOWED_CONTAINER_TOKENS):
+                return 'blocked', ''
+            return codec, pix_fmt
+    except Exception:
+        pass
+    return '', ''
+
+
+def prepare_playable_output_video(
+    input_path: str,
+    output_path: str,
+    fps: float,
+    use_nvenc: Optional[bool] = None,
+) -> str:
+    """
+    Prepare a browser-playable fast-start MP4 without server-side OpenCV overlay re-encoding.
+    - H.264 yuv420p/yuvj420p inputs: instant lossless stream copy (~0.05s, zero re-encode cost).
+    - Other codecs (HEVC/AV1/etc.): transcode to H.264 using NVENC GPU or libx264 veryfast.
+    Returns 'stream_copy' or 'transcode'.
+    """
+    codec, pix_fmt = _probe_video_codec(input_path)
+    if codec == 'blocked':
+        raise RuntimeError("Unsupported or unsafe video container format.")
+    if codec == 'h264' and pix_fmt in ('yuv420p', 'yuvj420p'):
+        cmd = [
+            'ffmpeg', '-y', '-hide_banner', '-loglevel', 'error',
+            '-protocol_whitelist', 'file,pipe',
+            '-i', input_path,
+            '-c:v', 'copy',
+            '-an',
+            '-movflags', '+faststart',
+            output_path,
+        ]
+        res = subprocess.run(cmd, capture_output=True, timeout=60)
+        if res.returncode == 0 and os.path.exists(output_path):
+            return 'stream_copy'
+
+    nvenc = _detect_nvenc_support() if use_nvenc is None else bool(use_nvenc)
+    target_fps = min(max(1.0, float(fps)), 60.0)
+    cmd = [
+        'ffmpeg', '-y', '-hide_banner', '-loglevel', 'error',
+        '-protocol_whitelist', 'file,pipe',
+        '-i', input_path,
+    ]
+    if nvenc:
+        cmd.extend(['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '23'])
+    else:
+        cmd.extend(['-c:v', 'libx264', '-crf', '23', '-preset', 'veryfast'])
+    cmd.extend([
+        '-r', f'{target_fps:.3f}',
+        '-pix_fmt', 'yuv420p',
+        '-g', '10',
+        '-bf', '0',
+        '-an',
+        '-movflags', '+faststart',
+        output_path,
+    ])
+    res = subprocess.run(cmd, capture_output=True, timeout=300)
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg playable remux failed: {res.stderr.decode(errors='ignore')}")
+    return 'transcode'
+
+
+def build_ffmpeg_command(
+    width: int,
+    height: int,
+    fps: float,
+    output_path: str,
+    use_nvenc: Optional[bool] = None,
+) -> List[str]:
+    """Build raw BGR24 stdin -> MP4 FFmpeg command (NVENC GPU or libx264 veryfast fallback)."""
+    nvenc = _detect_nvenc_support() if use_nvenc is None else bool(use_nvenc)
+    cmd = [
+        'ffmpeg', '-y',
+        '-f', 'rawvideo',
+        '-vcodec', 'rawvideo',
+        '-pix_fmt', 'bgr24',
+        '-s', f'{int(width)}x{int(height)}',
+        '-r', str(fps),
+        '-i', '-',
+    ]
+    if nvenc:
+        cmd.extend([
+            '-c:v', 'h264_nvenc',
+            '-preset', 'p4',
+            '-rc', 'vbr',
+            '-cq', '23',
+        ])
+    else:
+        cmd.extend([
+            '-c:v', 'libx264',
+            '-crf', '23',
+            '-preset', 'veryfast',
+            '-profile:v', 'high',
+            '-level', '4.0',
+            '-keyint_min', '1',
+            '-sc_threshold', '0',
+        ])
+    cmd.extend([
+        '-pix_fmt', 'yuv420p',
+        '-g', '10',
+        '-bf', '0',
+        '-movflags', '+faststart',
+        output_path,
+    ])
+    return cmd
 
 
 class DjangoVideoAnalysisApp:
     # Django-specific implementation of the video analysis application
     
-    def __init__(self, analysis_model=None, analysis_job=None):
+    def __init__(self, analysis_model=None):
         """
         Initialize the analyzer with an optional analysis model instance.
         
@@ -29,20 +191,14 @@ class DjangoVideoAnalysisApp:
             analysis_model: Django model instance representing the analysis
         """
         # Django model for this analysis
-        self.last_processed_frame: Any = None
-        self.last_analysis: Any = None
+        self.last_processed_frame = None
+        self.last_analysis = None
         self.analysis_model = analysis_model
-        self.analysis_job = analysis_job
-        if self.analysis_job is None and self.analysis_model is not None:
-            try:
-                self.analysis_job = self.analysis_model.job
-            except AnalysisJob.DoesNotExist:
-                self.analysis_job = None
         
         # Core components
-        self.tracker: Any = None
+        self.tracker: Optional[BadmintonVideoTracker] = None
         self.current_video_path: Optional[str] = None
-        self.analysis_summary: Any = None
+        self.analysis_summary: Optional[Dict[str, Any]] = None
         self.output_video_path: Optional[str] = None
         
         # Analysis state
@@ -60,7 +216,7 @@ class DjangoVideoAnalysisApp:
         self._source_fps = None  # Source video frame rate (None means auto-detect)
         
         # Key frames from shot analysis
-        self._key_frames: Dict[str, Optional[np.ndarray]] = {
+        self._key_frames = {
             'pre_hit': None,
             'hit': None,
             'follow_through': None
@@ -70,21 +226,11 @@ class DjangoVideoAnalysisApp:
     def progress(self) -> int:
         # Return current progress percentage
         return self._progress
-
-    @progress.setter
-    def progress(self, value: int) -> None:
-        self._progress = max(0, min(100, int(value)))
-        self._sync_job_state(progress=self._progress)
     
     @property
     def status_message(self) -> str:
         # Return current status message
         return self._status_message
-
-    @status_message.setter
-    def status_message(self, value: str) -> None:
-        self._status_message = str(value)
-        self._sync_job_state(message=self._status_message)
     
     @property
     def pre_hit_frame(self) -> Optional[np.ndarray]:
@@ -105,39 +251,6 @@ class DjangoVideoAnalysisApp:
         
         self.stop_requested = True
         return "Stop requested. Analysis will finish soon..."
-
-    def _sync_job_state(self, **updates) -> None:
-        """Persist progress and status updates to the related job record."""
-        if self.analysis_job is None or not updates:
-            return
-
-        try:
-            for field_name, value in updates.items():
-                setattr(self.analysis_job, field_name, value)
-            self.analysis_job.save(update_fields=list(updates.keys()) + ['updated_at'])
-        except Exception as e:
-            print(f"Error syncing analysis job state: {e}")
-
-    def _analysis_should_stop(self) -> bool:
-        """Check whether a stop has been requested for this analysis."""
-        if self.stop_requested:
-            return True
-
-        if self.analysis_job is None:
-            return False
-
-        try:
-            self.analysis_job.refresh_from_db(fields=['cancel_requested'])
-            return self.analysis_job.cancel_requested
-        except Exception:
-            return self.stop_requested
-
-    @staticmethod
-    def _buffer_to_bytes(buffer) -> bytes:
-        """Normalize OpenCV encoder output into raw bytes."""
-        if isinstance(buffer, bytes):
-            return buffer
-        return buffer.tobytes()
     
     def save_frame_as_image(self, frame: np.ndarray, field_name: str) -> bool:
         """
@@ -154,17 +267,22 @@ class DjangoVideoAnalysisApp:
             return False
         
         try:
-            # Convert frame to JPEG image
-            success, buffer = cv2.imencode('.jpg', frame)
+            # Downscale oversized keyframes proportionally (e.g. 1920x1080 -> 960x540)
+            frame_to_save = frame
+            max_width = 960
+            h, w = frame.shape[:2]
+            if w > max_width:
+                scale = max_width / float(w)
+                new_h = max(1, int(round(h * scale)))
+                frame_to_save = cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
+
+            # Convert frame to JPEG image with quality 80
+            success, buffer = cv2.imencode('.jpg', frame_to_save, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             if not success:
                 return False
             
             # Create a ContentFile from the buffer
-            if isinstance(buffer, bytes):
-                image_bytes = buffer
-            else:
-                image_bytes = buffer.tobytes()
-            image_content = ContentFile(image_bytes)
+            image_content = ContentFile(buffer.tobytes())
             
             # Save to the specified field
             field = getattr(self.analysis_model, field_name)
@@ -180,16 +298,27 @@ class DjangoVideoAnalysisApp:
         # Check each phase (pre-hit, hit, follow-through)
         for phase in self._key_frames:
             # Only process if we have data for this phase
-            phase_data = new_frames.get(phase)
-            if phase_data is not None:
+            if new_frames[phase] is not None:
                 # Verify frame data exists before assignment
-                frame_data = phase_data.get('frame')
-                if isinstance(frame_data, np.ndarray):
-                    self._key_frames[phase] = frame_data.copy()
+                if 'frame' in new_frames[phase] and isinstance(new_frames[phase]['frame'], np.ndarray):
+                    self._key_frames[phase] = new_frames[phase]['frame'].copy()
     
     def initialize_tracker(self, shot_type: str) -> str:
         # Set up a new tracker instance for the specified shot type
-        self.tracker = BadmintonVideoTracker(target_shot_type=shot_type)
+        enable_3d_court = bool(getattr(self.analysis_model, 'enable_3d_court_world', False)) or (shot_type == 'game_analysis')
+        court_region = getattr(self.analysis_model, 'court_region', 'full') or 'full'
+        summary_data = getattr(self.analysis_model, 'analysis_summary', None)
+        court_cal = {'court_region': court_region}
+        if isinstance(summary_data, dict) and isinstance(summary_data.get('court_calibration'), dict):
+            court_cal.update(summary_data['court_calibration'])
+            court_cal.setdefault('court_region', court_region)
+
+        self.tracker = BadmintonVideoTracker(
+            target_shot_type=shot_type,
+            enable_3d_court_world=enable_3d_court,
+            court_calibration=court_cal,
+        )
+        self._key_frames = {k: None for k in self._key_frames}
         self._frame_count = 0
         self.stop_requested = False
         return f"Initialized tracker for {shot_type.replace('_', ' ').title()} analysis"
@@ -204,16 +333,14 @@ class DjangoVideoAnalysisApp:
             if hasattr(self, 'last_processed_frame') and hasattr(self, 'last_analysis'):
                 if self._frame_count % self._process_interval != 0:
                     # Return previous results for skipped frames
-                    if self.last_processed_frame is not None:
-                        return self.last_processed_frame.copy(), self.last_analysis
-                    return frame.copy(), self.last_analysis
+                    return self.last_processed_frame.copy(), self.last_analysis
             
             # Process the frame with the tracker
-            tracker = self.tracker
-            if hasattr(tracker, 'process_frame'):
-                annotated_frame, analysis = tracker.process_frame(frame, current_time, self._frame_count)
-            else:
-                annotated_frame, analysis = tracker.process_video_frame(frame, current_time, self._frame_count)
+            annotated_frame, analysis = self.tracker.process_video_frame(
+                frame,
+                current_time,
+                self._frame_count
+            )
             
             # Store results for potential frame skipping
             self.last_processed_frame = annotated_frame if annotated_frame is not None else frame.copy()
@@ -355,13 +482,8 @@ class DjangoVideoAnalysisApp:
         self._is_analyzing = True
         
         # Update status
-        self.status_message = "Starting analysis..."
-        self.progress = 0
-        self._sync_job_state(
-            status=AnalysisJob.STATUS_RUNNING,
-            cancel_requested=False,
-            started_at=timezone.now()
-        )
+        self._status_message = "Starting analysis..."
+        self._progress = 0
         
         # Open video
         cap = cv2.VideoCapture(video_path)
@@ -369,12 +491,7 @@ class DjangoVideoAnalysisApp:
         
         if not cap.isOpened():
             self._is_analyzing = False
-            self.status_message = "Error opening video file"
-            self._sync_job_state(
-                status=AnalysisJob.STATUS_FAILED,
-                error_message='Could not open video file',
-                finished_at=timezone.now()
-            )
+            self._status_message = "Error opening video file"
             return {
                 'status': 'error',
                 'message': 'Could not open video file'
@@ -389,218 +506,195 @@ class DjangoVideoAnalysisApp:
 
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         
-        # Prepare output directory and video writer
+        # Backfill content SHA-256 on the model if missing
+        video_sha = (getattr(self.analysis_model, 'video_sha256', '') or '').strip().lower()
+        if not video_sha and os.path.isfile(video_path):
+            video_sha = compute_file_sha256(video_path)
+            self.analysis_model.video_sha256 = video_sha
+            try:
+                self.analysis_model.save(update_fields=['video_sha256'])
+            except Exception:
+                pass
+        sha_prefix = video_sha[:16] if len(video_sha) >= 16 else f"id{self.analysis_model.id}"
+
+        # Prepare output directory
         media_root = settings.MEDIA_ROOT
         output_dir = os.path.join(media_root, 'outputs')
         os.makedirs(output_dir, exist_ok=True)
-        
-        timestamp = int(time.time())
-        output_filename = f"analysis_{timestamp}.mp4"  # Use .mp4 for direct download
-        self.output_video_path = os.path.join(output_dir, output_filename)
+        temp_output_path: Optional[str] = None
+        output_rel_name: Optional[str] = None
+        self.output_video_path = None
         
         # Update status message
-        self.status_message = f"Processing video ({total_frames} frames) at {fps:.1f} FPS, analyzing every {self._process_interval} frame"
+        self._status_message = f"Processing video ({total_frames} frames) at {fps:.1f} FPS, analyzing every {self._process_interval} frame"
         
         self._start_time = time.time()
         
         try:
-            # Read all frames at once for more efficient processing
-            self.status_message = "Reading video frames..."
-            all_frames = []
-            frame_count = 0
-            analysis_canceled = False
-            
-            while cap.isOpened():
-                if self._analysis_should_stop():
-                    analysis_canceled = True
-                    self.status_message = f"Analysis stopped after reading {frame_count} frames"
+            # Auto-normalize high-FPS videos (e.g. 120/240fps -> ~60fps shot, ~30fps game)
+            if shot_type == 'game_analysis' and fps > 45.0:
+                effective_interval = max(self._process_interval, int(round(fps / 30.0)))
+            elif fps > 75.0:
+                effective_interval = max(self._process_interval, int(round(fps / 60.0)))
+            else:
+                effective_interval = self._process_interval
+            self._process_interval = effective_interval
+
+            effective_fps = max(1.0, float(fps) / max(1, int(effective_interval)))
+            if hasattr(self.tracker, 'pose_stride'):
+                self.tracker.pose_stride = 2 if effective_fps > 40.0 else 1
+
+            frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            frame_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            keep_full_clip = bool(getattr(self.analysis_model, 'enable_3d_court_world', False)) or (shot_type == 'game_analysis')
+            denom_frames = max(1, total_frames)
+            post_hit_buffer_frames = max(6, int(round(0.40 * fps)))
+            chunk_size = 96
+
+            self._status_message = f"Scanning {total_frames} frames (cap.grab, ML every {effective_interval}f, batched TrackNetV6)..."
+            self._progress = 10
+
+            tn_tracker = getattr(self.tracker, 'tracknet_tracker', None)
+            use_batched_tn = bool(tn_tracker is not None and tn_tracker.is_ready and hasattr(tn_tracker, 'detect_batch'))
+            lag_ml = max(1, int(round(effective_fps / 30.0)))
+            bg_initialized = False
+            all_keys_ready_since = None
+            stop_early = False
+            prev_grays_tail: List[np.ndarray] = []
+
+            def _process_chunk(chunk_items: List[Tuple[int, float, np.ndarray, np.ndarray, np.ndarray]]) -> bool:
+                nonlocal bg_initialized, all_keys_ready_since, stop_early, prev_grays_tail, frame_w, frame_h
+                if not chunk_items:
+                    return False
+                if frame_w <= 0 or frame_h <= 0:
+                    frame_h, frame_w = chunk_items[0][2].shape[:2]
+
+                if not bg_initialized and hasattr(self.tracker, 'prepare_shuttle_background'):
+                    step = max(1, len(chunk_items) // 16)
+                    bg_samples = [it[2] for it in chunk_items[::step][:16]]
+                    self.tracker.prepare_shuttle_background(bg_samples, fps=fps, process_interval=effective_interval)
+                    bg_initialized = True
+
+                # Batched stride-3 TrackNetV6 across the whole chunk (covers all ML frames in ~1/3 passes)
+                tn_boxes: Dict[int, Optional[np.ndarray]] = {}
+                if use_batched_tn:
+                    tn_boxes = tn_tracker.detect_batch(
+                        [it[3] for it in chunk_items],
+                        (frame_w, frame_h),
+                        [it[0] for it in chunk_items],
+                        batch_size=16,
+                    )
+
+                grays_all = prev_grays_tail + [it[4] for it in chunk_items]
+                tail_len = len(prev_grays_tail)
+                for idx_in_chunk, (f_idx, cur_t, bgr_frame, _small_bgr, small_gray) in enumerate(chunk_items):
+                    if self.stop_requested:
+                        self._status_message = f"Analysis stopped after processing {f_idx} frames"
+                        stop_early = True
+                        return True
+
+                    self._frame_count = f_idx
+                    if idx_in_chunk % 12 == 0:
+                        self._progress = 15 + min(70, int((f_idx / denom_frames) * 70))
+                        self._status_message = f"Analyzing frame {f_idx}/{denom_frames} ({self._progress}% complete)"
+
+                    ref_pos = tail_len + idx_in_chunk - lag_ml
+                    ref_gray = grays_all[ref_pos] if ref_pos >= 0 else None
+
+                    self.tracker.process_video_frame(
+                        bgr_frame,
+                        cur_t,
+                        f_idx,
+                        skip_overlay=True,
+                        precomputed_tracknet_box=tn_boxes.get(f_idx),
+                        use_precomputed_tracknet=use_batched_tn,
+                        curr_gray_small=small_gray,
+                        ref_gray_small=ref_gray,
+                    )
+                    self.update_key_frames(self.tracker.key_frames)
+
+                    if (
+                        not keep_full_clip
+                        and self.pre_hit_frame is not None
+                        and self.hit_frame is not None
+                        and self.follow_through_frame is not None
+                    ):
+                        if all_keys_ready_since is None:
+                            all_keys_ready_since = f_idx
+                        if (f_idx - all_keys_ready_since) >= post_hit_buffer_frames:
+                            stop_early = True
+                            return True
+
+                prev_grays_tail = grays_all[-lag_ml:]
+                return False
+
+            # Single-pass capture: cap.grab() skips non-ML frames without decoding 1080p BGR
+            chunk: List[Tuple[int, float, np.ndarray, np.ndarray, np.ndarray]] = []
+            i = 0
+            while cap.isOpened() and not stop_early and not self.stop_requested:
+                if not cap.grab():
                     break
-
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                all_frames.append(frame)
-                frame_count += 1
-                
-                # Update progress every 100 frames
-                if frame_count % 100 == 0:
-                    self.progress = min(20, int((frame_count / total_frames) * 20))  # Max 20% for reading
-                    self.status_message = f"Read {frame_count} frames..."
-            
-            total_frames = len(all_frames)
-            self.status_message = f"Processing {total_frames} frames at {fps} FPS"
-            self.progress = 20  # Reading complete - 20%
-
-            allow_early_finish = not any(frame is not None for frame in self._key_frames.values())
-
-            if analysis_canceled:
-                if self.output_video_path and os.path.exists(self.output_video_path):
-                    try:
-                        os.remove(self.output_video_path)
-                    except Exception:
-                        pass
-
-                self._sync_job_state(
-                    status=AnalysisJob.STATUS_CANCELED,
-                    message=self.status_message,
-                    finished_at=timezone.now(),
-                    cancel_requested=True
-                )
-
-                return {
-                    'status': 'canceled',
-                    'message': self.status_message
-                }
-            
-            # Process frames with selective processing
-            
-            # Prepare for MP4 encoding using FFmpeg
-            mp4_output = self.output_video_path
-            
-            # Build the FFmpeg command for MP4 encoding
-            mp4_cmd = [
-                'ffmpeg',
-                '-y',  # Overwrite output files without asking
-                '-f', 'image2pipe',  # Input format is image pipe
-                '-vcodec', 'png',  # Input codec is PNG (from OpenCV imencode)
-                '-r', str(fps),  # Input frame rate
-                '-i', '-',  # Input from stdin
-                '-c:v', 'libx264',  # H.264 codec
-                '-crf', '23',  # Constant Rate Factor (quality level - lower is better)
-                '-preset', 'medium',  # Encoding speed/compression ratio
-                '-profile:v', 'high444',  # H.264 profile that supports 4:4:4 color
-                '-level', '4.0',  # H.264 level (increased for better compatibility)
-                '-pix_fmt', 'yuv420p',  # Convert to a widely supported pixel format
-                mp4_output
-            ]
-            
-            # Start FFmpeg process
-            self.status_message = "Starting MP4 encoding..."
-            print(f"Running MP4 encoding with command: {' '.join(mp4_cmd)}")
-            
-            ffmpeg_process: Any = subprocess.Popen(
-                mp4_cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE
-            )
-            
-            print("Successfully started FFmpeg process for MP4 encoding")
-
-            for i, frame in enumerate(all_frames):
-                # Check if stop was requested
-                if self._analysis_should_stop():
-                    analysis_canceled = True
-                    self.status_message = f"Analysis stopped after processing {i} frames"
-                    break
-                
-                self._frame_count += 1
-                
-                # Update progress periodically
-                if i % 10 == 0:
-                    # Scale from 20% to 90% for processing
-                    self.progress = 20 + int((i / total_frames) * 70)
-                    self.status_message = f"Processing frame {i}/{total_frames} ({self.progress}% complete)"
-                
-                # Determine if this frame should be processed
-                should_process = False
-                
-                # Check if any key frames are missing
-                missing_key_frames = (
-                        self.pre_hit_frame is None or
-                        self.hit_frame is None or
-                        self.follow_through_frame is None
-                )
-                
-                # Process frame if it's on the interval, or we're still looking for key frames
-                if self._frame_count % self._process_interval == 0 or missing_key_frames:
-                    should_process = True
-                
-                if should_process:
-                    # Calculate timestamp based on frame position and FPS
-                    current_time = (i / fps) if fps > 0 else i * 0.033  # Fallback to 30fps if fps is invalid
-                    processed_frame, analysis = self.process_frame(frame, current_time)
-                    
-                    if processed_frame is not None:
-                        # Write processed frame to FFmpeg stdin
-                        success, buffer = cv2.imencode('.png', processed_frame)
-                        if success:
-                            ffmpeg_process.stdin.write(self._buffer_to_bytes(buffer))
-                        else:
-                            print(f"Warning: Failed to encode processed frame {i} for FFmpeg")
-                            # Fallback to writing original frame if encoding fails
-                            success, buffer = cv2.imencode('.png', frame)
-                            if success:
-                                ffmpeg_process.stdin.write(self._buffer_to_bytes(buffer))
-                            else:
-                                print(f"Error: Failed to encode original frame {i} for FFmpeg")
-                else:
-                    # Write unprocessed frame to FFmpeg stdin
-                    success, buffer = cv2.imencode('.png', frame)
-                    if success:
-                        ffmpeg_process.stdin.write(self._buffer_to_bytes(buffer))
+                if i % effective_interval == 0:
+                    ok, frame = cap.retrieve()
+                    if not ok or frame is None:
+                        i += 1
+                        continue
+                    if frame_w <= 0 or frame_h <= 0:
+                        frame_h, frame_w = frame.shape[:2]
+                    if tn_tracker is not None and hasattr(tn_tracker, 'downscale_bgr'):
+                        small_bgr = tn_tracker.downscale_bgr(frame)
+                        small_gray = tn_tracker.downscale_gray_from_small(small_bgr)
                     else:
-                        print(f"Error: Failed to encode unprocessed frame {i} for FFmpeg")
-                
-                # Break early if we have all key frames to save processing time
-                if (allow_early_finish and
-                    self.pre_hit_frame is not None and
-                        self.hit_frame is not None and
-                        self.follow_through_frame is not None):
-                    self.status_message = f"All key frames detected after {i + 1}/{total_frames} frames. Finishing..."
-                    
-                    # Write remaining frames to the output
-                    for remaining_frame in all_frames[i + 1:]:
-                        success, buffer = cv2.imencode('.png', remaining_frame)
-                        if success:
-                            ffmpeg_process.stdin.write(self._buffer_to_bytes(buffer))
-                        else:
-                            print(f"Error: Failed to encode remaining frame for FFmpeg")
-                    break
+                        small_bgr = cv2.resize(frame, (512, 288))
+                        small_gray = cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY)
+                    cur_t = (i / fps) if fps > 0 else i * 0.033
+                    chunk.append((i, cur_t, frame, small_bgr, small_gray))
+                    if len(chunk) >= chunk_size:
+                        should_stop = _process_chunk(chunk)
+                        chunk.clear()
+                        if should_stop:
+                            break
+                i += 1
 
-            if analysis_canceled:
-                try:
-                    if ffmpeg_process.stdin:
-                        ffmpeg_process.stdin.close()
-                    ffmpeg_process.terminate()
-                except Exception:
-                    pass
+            if chunk and not stop_early and not self.stop_requested:
+                _process_chunk(chunk)
+                chunk.clear()
 
-                if self.output_video_path and os.path.exists(self.output_video_path):
-                    try:
-                        os.remove(self.output_video_path)
-                    except Exception:
-                        pass
+            if frame_w <= 0 or frame_h <= 0:
+                raise Exception("Could not determine video frame dimensions")
 
-                self.progress = min(self.progress, 100)
-                self._sync_job_state(
-                    status=AnalysisJob.STATUS_CANCELED,
-                    message=self.status_message,
-                    finished_at=timezone.now(),
-                    cancel_requested=True
-                )
+            # Prepare or reuse browser-playable MP4 without double-copying orphans into media/outputs/
+            self._status_message = "Preparing fast-start video..."
+            self._progress = 87
+            input_rel_name = (self.analysis_model.input_video.name or '').replace('\\', '/')
+            canonical_input_rel = f"videos/{sha_prefix}.mp4"
+            shared_playable_rel = f"outputs/playable_{sha_prefix}.mp4"
+            shared_playable_abs = os.path.join(media_root, 'outputs', f"playable_{sha_prefix}.mp4")
 
-                return {
-                    'status': 'canceled',
-                    'message': self.status_message
-                }
-            
-            # Close FFmpeg stdin to signal end of input
-            ffmpeg_process.stdin.close()
-            
-            # Wait for FFmpeg process to finish
-            stdout, stderr = ffmpeg_process.communicate()
-            
-            if ffmpeg_process.returncode != 0:
-                print(f"FFmpeg encoding failed with error code {ffmpeg_process.returncode}")
-                print(f"FFmpeg stderr:\n{stderr.decode()}")
-                raise Exception("MP4 encoding failed")
-            
-            print("MP4 encoding completed successfully")
+            codec, pix_fmt = _probe_video_codec(video_path)
+            is_h264_yuv420 = codec == 'h264' and pix_fmt in ('yuv420p', 'yuvj420p')
+
+            if is_h264_yuv420 and input_rel_name.lower() == canonical_input_rel.lower():
+                output_rel_name = input_rel_name
+                self.output_video_path = video_path
+                output_mode = 'stream_copy_reused'
+            elif os.path.isfile(shared_playable_abs):
+                output_rel_name = shared_playable_rel
+                self.output_video_path = shared_playable_abs
+                output_mode = 'shared_playable'
+            else:
+                fd, temp_output_path = tempfile.mkstemp(prefix=f"tmp_{sha_prefix}_", suffix='.mp4', dir=output_dir)
+                os.close(fd)
+                output_mode = prepare_playable_output_video(video_path, temp_output_path, fps)
+                shutil.move(temp_output_path, shared_playable_abs)
+                temp_output_path = None
+                output_rel_name = shared_playable_rel
+                self.output_video_path = shared_playable_abs
+            print(f"Output video prepared via {output_mode}: {self.output_video_path}")
             
             # Generate final summary
-            self.status_message = "Finalizing analysis..."
-            self.progress = 90  # Processing complete - 90%
+            self._status_message = "Finalizing analysis..."
+            self._progress = 90  # Processing complete - 90%
             
             # Helper function to make JSON serializable
             def make_json_serializable(obj):
@@ -618,18 +712,30 @@ class DjangoVideoAnalysisApp:
                 else:
                     return obj
             
+            # Post-process shuttle physics & refine impact key frames (seeking only selected keyframes)
+            if hasattr(self.tracker, 'finalize_shot_detection'):
+                self.tracker.finalize_shot_detection(video_path, fps=fps)
+                self.update_key_frames(self.tracker.key_frames)
+
             # Get technique summary from tracker
             raw_summary = self.tracker.get_technique_summary()
 
             # Process the summary to make it JSON serializable
             self.analysis_summary = make_json_serializable(raw_summary)
+            self.analysis_summary['video_fps'] = float(fps)
+            self.analysis_summary['video_width'] = int(frame_w)
+            self.analysis_summary['video_height'] = int(frame_h)
+            self.analysis_summary['output_mode'] = output_mode
 
-            # --- Generate AI Feedback using Ollama ---
+            # --- Generate AI Feedback using local Qwen3.5-4B Vision ---
             if self.analysis_summary.get('status') == 'complete':
-                self.status_message = "Generating AI feedback..."
-                self.progress = 95 # Update progress
+                self._status_message = "Generating AI feedback..."
+                self._progress = 95 # Update progress
                 try:
-                    ai_feedback = generate_feedback(self.analysis_summary)
+                    ai_feedback = generate_feedback(
+                        self.analysis_summary,
+                        keyframe_images=self._key_frames,
+                    )
                     self.analysis_summary['ai_feedback'] = ai_feedback
                     print("AI Feedback generated successfully.")
                 except Exception as feedback_e:
@@ -642,14 +748,9 @@ class DjangoVideoAnalysisApp:
             # Save key frames to model
             self.save_key_frames()
             
-            # Save output video to model
-            if self.analysis_model and os.path.exists(self.output_video_path):
-                with open(self.output_video_path, 'rb') as f:
-                    file_content = f.read()
-                    self.analysis_model.output_video.save(
-                        os.path.basename(self.output_video_path),
-                        ContentFile(file_content)
-                    )
+            # Point model output_video directly at the reused/shared playable file (no second copy)
+            if self.analysis_model and output_rel_name:
+                self.analysis_model.output_video.name = output_rel_name
             
             # Save summary to model - summary is now JSON serializable
             if self.analysis_model:
@@ -671,15 +772,8 @@ class DjangoVideoAnalysisApp:
                     self.analysis_model.is_analyzed = True
                     self.analysis_model.save()
             
-            self.status_message = "Analysis complete"
-            self.progress = 100
-            self._sync_job_state(
-                status=AnalysisJob.STATUS_COMPLETED,
-                message=self._status_message,
-                progress=100,
-                finished_at=timezone.now(),
-                cancel_requested=False
-            )
+            self._status_message = "Analysis complete"
+            self._progress = 100
             
             return {
                 'status': 'complete',
@@ -688,21 +782,21 @@ class DjangoVideoAnalysisApp:
             }
         
         except Exception as e:
-            self.status_message = f"Error during analysis: {str(e)}"
-            self._sync_job_state(
-                status=AnalysisJob.STATUS_FAILED,
-                message=self._status_message,
-                error_message=str(e),
-                finished_at=timezone.now()
-            )
+            print(f"[VideoAnalysisApp] Error during analysis: {e}")
+            self._status_message = "Analysis failed due to an internal processing error."
             return {
                 'status': 'error',
-                'message': f"Analysis failed: {str(e)}"
+                'message': "Analysis failed due to an internal processing error."
             }
         
         finally:
-            # Always ensure resources are released
+            # Always ensure resources are released and stray temp files cleaned up
             cap.release()
+            if temp_output_path and os.path.exists(temp_output_path):
+                try:
+                    os.remove(temp_output_path)
+                except OSError:
+                    pass
             # No OpenCV writer when using FFmpeg pipe
             self.cleanup()
             self._is_analyzing = False
