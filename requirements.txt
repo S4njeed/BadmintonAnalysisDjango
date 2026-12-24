@@ -1,6 +1,15 @@
 django
 opencv-python
 numpy
+Pillow
+requests
 torch
-ultralytics
-ollama
+torchvision
+onnxruntime-gpu
+rfdetr>=1.13.2
+supervision
+pytorch-wavelets
+scipy
+scikit-learn
+hotcoco
+av

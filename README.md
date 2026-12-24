@@ -1,108 +1,152 @@
 # Badminton Technique Analyzer
 
-This Django application analyzes badminton technique from uploaded videos using pose estimation and provides feedback.
+A Django web application for 3D badminton biomechanics, shuttlecock trajectory tracking, optional BWF court calibration, and local multimodal AI coaching.
 
-## Requirements
+> Looking for the full history of architectural, accuracy, performance, storage, and security upgrades relative to the original May 2025 baseline? See **[CHANGELOG_FROM_ORIGINAL.md](CHANGELOG_FROM_ORIGINAL.md)**.
 
-All required Python packages are listed in the `requirements.txt` file.
+---
 
-To install the dependencies, navigate to the project's root directory (where `requirements.txt` is located) in your terminal and run:
+## Current Architecture & Key Capabilities
 
-```bash
-pip install -r requirements.txt
+- **3D Pose & Footwork (`InstantHMR v1.1`):** GPU ONNX Runtime (`instanthmr-small-fit1.onnx` + `mhr-body.onnx`) producing camera-angle-invariant 3D elbow/shoulder/knee angles, stance width, hip-shoulder separation, contact height above head, and heel lift with a 1-Euro causal filter and `pose_stride=2` + exact keyframe refinement.
+- **Apache-2.0 Person & Shuttle Fallback Detection (`RF-DETR Nano`):** Completely replaces AGPL-3.0 YOLO (`ultralytics`) with `rfdetr 1.13.2`:
+  - `rf-detr-nano.pth` (COCO `person`, `detector_stride=30`) feeding `InstantHMR v1.1`.
+  - Fine-tuned `rfdetr-nano-shuttlecock.pth` (`resolution=512`, `conf >= 0.55`) invoked on TrackNet misses (including every miss while a shuttle track is active).
+- **Multi-Environment Shuttlecock Tracking (`TrackNetV6` + Physics Gating):**
+  - Retrained `TrackNetBeta.pt` (Conv+BN fused, batched stride-2 `detect_batch()`, `threshold=0.50`) trained across professional BWF arenas (`RacketVision`, `BilltheTsar 007/008/501–503`), sports halls (`BilltheTsar 004–006`, rectilinear 16:9 `Badminton360`), and hard-negative crops.
+  - 6-state 2D Kalman filter, piecewise parabolic RANSAC smoothing, wrist-proximity hit detection, and **flight-speed gating (`>= 250 px/s`, `>= 8 px`)** rejecting isolated white-grip blips and static wall fixtures.
+- **Optional 3D Court World & RallyLens Match Analysis:** `cv2.solvePnP(SOLVEPNP_IPPE)` full or partial net-anchored BWF homography calibration (`6.10 m × 13.40 m`), white-line auto-detection, and conditional top-down court SVG projection for `game_analysis` mode.
+- **Local Multimodal AI Coaching (`Qwen3.5-4B Vision`):** Runs via hardened `llama-server` (`127.0.0.1:8080`, `--api-key`) with `mmproj-BF16.gguf`, thinking disabled, deterministic Python pre-diagnosis tags, stitched keyframe triptych images, structured coaching report parsing, and Ollama fallback (`qwen3.5:4b`).
+- **Fast Single-Pass Video Pipeline & Interactive UI:** `cap.grab()` single-pass decode, zero re-encode H.264 `stream_copy_reused`, client-side interpolated `<canvas id="overlayCanvas">` (`requestVideoFrameCallback`, layer toggles), HTTP `206` byte-range frame scrubbing (`-1f / +1f`), and SHA-256 content-addressed upload deduplication.
+- **Security Hardened:** `.env`-backed secrets, `@login_required` + per-user IDOR scoping, CSRF enforcement, CSP/Permissions-Policy/HSTS headers, `RateLimitedLoginView`, video magic-byte validation, `weights_only=True` model loading, FFmpeg `-protocol_whitelist file,pipe`, and SRI-hashed CDN assets.
+
+---
+
+## Before vs. After Highlights
+
+| Metric | Before (Original / Earlier Build) | After (Current Stack) | Change |
+|---|---:|---:|---:|
+| **TrackNetV6 `val_F1`** *(2,142-seq Pro+Hall val)* | `0.4847` (`th=0.35`) | **`0.8581`** (`th=0.50`) | **`+37.34 pts`** |
+| **TrackNetV6 Precision** | `0.4281` | **`0.9246`** | **`+49.65 pts`** |
+| **TrackNetV6 Recall** | `0.5587` | **`0.8006`** | **`+24.19 pts`** |
+| **TrackNetV6 Negative FPR** (`negFP / 1,978`) | `23.41%` (`463`) | **`6.07%` (`120`)** | **`3.86×` lower** |
+| **Shuttle Box Fallback (`mAP50` / `Precision`)** | YOLO26n: `0.5003` / `0.6157` (`AGPL-3.0`) | **RF-DETR Nano: `0.5205` / `0.7322`** *(peak `0.5403` / `0.7783`)* (`Apache-2.0`) | **`+2.02` to `+4.00 pts` mAP50** · **Apache 2.0** |
+| **Analysis #14 Hit Detection** | False white-grip hit (`f=604`, `105.44°`) + wall-vent FPs | **`0` FPs · `5` confirmed frames** (`t=2.650s`, `133.53°`) | Fixed |
+| **Analysis #8 End-to-End Runtime** | `~125s` | **`19.15s` cold / `7.23s` warm** | **`~17.3×` faster** |
+| **Media Storage (`badminton/media/`)** | `308.68 MiB` (`234` files) | **`47.76 MiB` (`43` files)** *(post-cleanup)* | **`-84.5%`** |
+| **Security Deploy Check (`DEBUG=False`)** | `12` vulnerabilities | **`0` warnings** | Hardened |
+| **Automated Verification Suite** | — | **`42 / 42` passed (`7.714s`)** | Passing |
+
+Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG_FROM_ORIGINAL.md](CHANGELOG_FROM_ORIGINAL.md#5-verification-accuracy-benchmarks--performance-baseline)**.
+
+---
+
+## Requirements & Model Weights
+
+### Software Prerequisites
+- **Python 3.12** (Conda environment recommended on Windows so CUDA/cuDNN DLLs match PyTorch).
+- **PyTorch with CUDA** (tested on `torch 2.5.1+cu124`, RTX 4070 12 GB, ONNX Runtime `1.19.2`).
+- **FFmpeg / FFprobe** available on `PATH`.
+- Install Python packages from the workspace root:
+  ```bash
+  pip install -r requirements.txt
+  ```
+
+### Local Model Weights
+| Path | Size | License / Role |
+|---|---|---|
+| `badminton/models/instanthmr/instanthmr-small-fit1.onnx` | `67.6 MB` | Active default 3D pose model |
+| `badminton/models/instanthmr/instanthmr-medium-fit2.onnx` | `83.3 MB` | Optional higher-capacity 3D pose model |
+| `badminton/models/instanthmr/mhr-body.onnx` | `12.7 MB` | MHR 70-joint skeleton decoder |
+| `badminton/models/rf-detr-nano.pth` | `366.3 MB` | **Apache 2.0** — COCO person detector |
+| `badminton/models/rfdetr-nano-shuttlecock.pth` | `121.6 MB` | **Apache 2.0** — Fine-tuned shuttlecock fallback (`resolution=512`) |
+| `badminton/models/TrackNetBeta.pt` | `69.5 MB` | Multi-environment retrained TrackNetV6 weights |
+| `badminton/llm/models/Qwen3.5-4B-UD-Q4_K_XL.gguf` | `2.78 GB` | Local coaching LLM (`llama-server`) |
+| `badminton/llm/models/mmproj-BF16.gguf` | `644.3 MiB` | Multimodal vision projector for Qwen3.5-4B |
+
+---
+
+## Environment Configuration (`badminton/.env`)
+
+Create an untracked `badminton/.env` file (loaded automatically by `badminton/badminton/settings.py`):
+
+```env
+DJANGO_SECRET_KEY=<generate-a-long-random-secret>
+DJANGO_DEBUG=True
+DJANGO_ALLOWED_HOSTS=127.0.0.1,localhost
+DJANGO_CSRF_TRUSTED_ORIGINS=http://127.0.0.1:8000,http://localhost:8000
+LLAMA_API_KEY=<generate-a-random-local-api-key>
+LLAMA_SERVER_URL=http://127.0.0.1:8080/v1/chat/completions
 ```
 
-You will also need to have the necessary YOLO models (`yolo11n-pose.pt` and `shuttlecock.pt`) available. By default, the application looks for these in the project root directory.
+Optional LLM overrides: `LLAMA_MODEL_ID` (default `qwen3.5-4b`), `OLLAMA_CHAT_URL` (default `http://localhost:11434/api/chat`), `OLLAMA_MODEL_ID` (default `qwen3.5:4b`), `COACHING_LLM_TIMEOUT` (default `45`).
 
-Additionally, ensure you have an Ollama instance running and accessible if you want to use the AI feedback feature. The model specified in `ollama_feedback_service.py` (currently `gemma3:4b`) should be available in your Ollama setup.
+> Never commit `badminton/.env` to version control.
 
-To use the AI feedback feature, you need to install Ollama and download the `gemma3:4b` model. Follow the instructions on the [Ollama website](https://ollama.com/download) to install Ollama. Once installed, open your terminal and run the following command to download the model:
+---
 
-```bash
-ollama pull gemma3:4b
+## Running Locally
+
+### 1. Start Local `Qwen3.5-4B Vision` (`llama-server`)
+Bind strictly to loopback with your `LLAMA_API_KEY`:
+
+```powershell
+# PowerShell example (from repo root)
+$apiKey = ((Get-Content badminton\.env | Where-Object { $_ -like 'LLAMA_API_KEY=*' } | Select-Object -First 1) -split '=', 2)[1].Trim()
+.\badminton\llm\llama-server\llama-server.exe `
+  -m .\badminton\llm\models\Qwen3.5-4B-UD-Q4_K_XL.gguf `
+  --mmproj .\badminton\llm\models\mmproj-BF16.gguf `
+  -ngl 99 -c 2048 --parallel 1 --image-max-tokens 128 `
+  --host 127.0.0.1 --port 8080 --api-key $apiKey
 ```
 
-## Running the Server Locally
+### 2. Migrate, Create Superuser & Run Django
+Run inside your Conda environment from `badminton/`:
 
-1.  **Navigate to the project directory:**
-    Open your terminal and change the directory to where the `manage.py` file is located (the `badminton` directory within the project root).
+```bash
+cd badminton
+python manage.py migrate
+python manage.py createsuperuser   # optional for admin access
+python manage.py runserver
+```
 
-    ```bash
-    cd badminton
-    ```
+Open `http://127.0.0.1:8000/` in your browser.
 
-2.  **Apply database migrations (if necessary):**
-    If this is the first time running the project or if there have been model changes, apply the database migrations:
+### 3. Optional Temporary Exposure with Ngrok
+Do **not** hardcode Ngrok domains in `settings.py`. Instead, run `ngrok http 8000` and add the generated host to `badminton/.env`:
 
-    ```bash
-    python manage.py migrate
-    ```
+```env
+DJANGO_ALLOWED_HOSTS=127.0.0.1,localhost,<random-string>.ngrok-free.app
+DJANGO_CSRF_TRUSTED_ORIGINS=https://<random-string>.ngrok-free.app
+```
 
-    If you encounter errors in the console related to the database, you might need to create migrations first:
+Restart the Django server afterward so the updated `.env` values are loaded.
 
-    ```bash
-    python manage.py makemigrations
-    python manage.py migrate
-    ```
+---
 
-3.  **Run the development server:**
-    Start the Django development server using the following command:
+## Maintenance, Retraining & Testing
 
-    ```bash
-    python manage.py runserver
-    ```
+### Storage Deduplication & Cleanup
+```bash
+cd badminton
+python manage.py cleanup_media --dry-run
+python manage.py cleanup_media --resize-keyframes
+```
 
-4.  **Access the application:**
-    Open your web browser and go to `http://127.0.0.1:8000/`.
+### Dataset Preparation & Model Retraining
+Scripts live under `badminton/training/`:
+```bash
+python badminton/training/prepare_datasets.py       # Build yolo_multi/, rfdetr_shuttle_coco/, tracknetv6_sequences.json
+python badminton/training/train_tracknetv6.py       # Train TrackNetBeta.pt (FP32, JPEG cache, hard negatives)
+python badminton/training/train_rfdetr_shuttle.py   # Fine-tune rfdetr-nano-shuttlecock.pth (Apache 2.0, BF16 AMP)
+```
 
-## Hosting with Ngrok
+### Verification & Tests
+```bash
+cd badminton
+python manage.py check
+DJANGO_DEBUG=False python manage.py check --deploy
+python manage.py test analyzer.test_qwen_feedback analyzer.test_media_range analyzer.test_upgrades analyzer.test_security
+```
 
-Ngrok allows you to expose your local development server to the internet. This is useful for testing on different devices or sharing access temporarily.
-
-1.  **Install Ngrok:**
-    Download and install ngrok from the official website: [https://ngrok.com/](https://ngrok.com/)
-
-2.  **Run the Django Server:**
-    Make sure your Django development server is running locally (as described in the "Running the Server Locally" section). By default, it runs on port 8000.
-
-3.  **Expose the local server with Ngrok:**
-    Open a *new* terminal window and run the following command, replacing `8000` if your server is running on a different port:
-
-    ```bash
-    ngrok http 8000
-    ```
-
-4.  **Get the Ngrok URL:**
-    Ngrok will display a public URL (e.g., `https://<random-string>.ngrok-free.app`). This URL now points to your local Django server.
-
-5.  **Update Django Settings (Important):**
-    For Ngrok to work correctly with Django, you need to add the Ngrok URL to your `ALLOWED_HOSTS` in `badminton/badminton/settings.py`.
-
-    Open `badminton/badminton/settings.py` and add your Ngrok hostname (e.g., `<random-string>.ngrok-free.app`) to the `ALLOWED_HOSTS` list:
-
-    ```python
-    ALLOWED_HOSTS = ["127.0.0.1", "<random-string>.ngrok-free.app"]
-    ```
-
-    You might also need to add it to `CSRF_TRUSTED_ORIGINS` if you encounter CSRF issues, especially with forms:
-
-    ```python
-    CSRF_TRUSTED_ORIGINS = ["https://<random-string>.ngrok-free.app"]
-    ```
-
-    **Remember to restart your Django server** after modifying `settings.py` for the changes to take effect, this should happen automatically.
-
-6.  **Access via Ngrok URL:**
-    You can now access your application using the public Ngrok URL provided in the terminal.
-
-## Version Log
-
-### 2026-04-02
-- Added a persistent `AnalysisJob` model so analysis progress, cancellation, and completion are stored in the database.
-- Switched the analysis views and polling endpoints from in-memory state to job-backed state.
-- Synced the analyzer service with the job record so progress and status updates are saved while processing.
-- Split downloads into a streamed analyzed video download and a ZIP download for the key-frame images.
-- Improved cancel polling with an explicit `canceling` state so the UI keeps polling until cancellation is confirmed.
-- Updated the analysis detail page to handle canceled jobs and refresh correctly after reruns.
-- Added lifecycle tests for job creation, progress polling, and cancellation.
-- Added download endpoint coverage for the analyzed video and the key-frame image archive.
+*(Note: 4 legacy tests in `analyzer/tests.py` target pre-TrackNetV6/pre-RF-DETR mocks and are excluded from the active suite.)*
