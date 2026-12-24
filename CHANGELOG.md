@@ -1,11 +1,8 @@
 # Changelog
 
-All notable changes to **Badminton Technique Analyzer** are documented in this file.
+All notable changes to **Badminton Technique Analyzer (KineticPoseAI)** are documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
-For deep-dive architectural notes, file inventories, and full per-domain accuracy tables, see [CHANGELOG_FROM_ORIGINAL.md](CHANGELOG_FROM_ORIGINAL.md).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html), grounded in the repository Git history and the original May 2025 Final Year Project report (*w19478052, University of Westminster*).
 
 ---
 
@@ -15,17 +12,19 @@ For deep-dive architectural notes, file inventories, and full per-domain accurac
 
 ## [2.1.0] - 2026-12-24
 
-End-to-end **Right-Handed / Left-Handed / Auto-Detect** dominant-hand support across biomechanics, overlays, UI, and AI coaching.
+Commits: `60268c4`, `34093da`
+
+End-to-end **Right-Handed / Left-Handed / Auto-Detect** dominant-hand support across data model, 3D biomechanics, pose tracking, overlays, AI coaching, and tests.
 
 ### Added
-- **`VideoAnalysis.dominant_hand` field & migration** (`0005_videoanalysis_dominant_hand.py`): Supports `right` (default), `left`, and `auto`.
+- **`VideoAnalysis.dominant_hand` & migration `0005_videoanalysis_dominant_hand.py`:** Supports `right` (default), `left`, and `auto`.
 - **Upload & pre-analysis controls:** Added `Dominant Hand (Racket Arm)` radio selector in `upload.html`, handedness badge (with `(auto)` indicator) and pre-analysis dropdown in `analysis_detail.html`, and optional `dominant_hand` override in `/start-analysis/<id>/`.
-- **Automatic racket-arm inference (`auto` mode):** Caches both hands' wrist histories (and 3D biomechanics when InstantHMR is active) during processing, infers the hitting arm in `finalize_shot_detection()` from confirmed shuttle-to-wrist proximity (fallback: peak overhead wrist elevation + speed), and rewrites frame records/telemetry without re-running ONNX.
-- **Unit tests:** Added 5 new tests across `test_upgrades.py` and `test_qwen_feedback.py` covering asymmetric 3D biomechanics, explicit left-handed tracker/telemetry, auto-detection, form/view/template persistence, and left-arm coaching cues (**`47 / 47` tests passing**, `0` leaked media files).
+- **Automatic racket-arm inference (`auto` mode):** Caches both hands' wrist histories (and 3D biomechanics when InstantHMR is active), resolves the hitting arm in `finalize_shot_detection()` via confirmed shuttle-to-wrist proximity (fallback: peak overhead wrist elevation + speed), and updates frame records/telemetry without re-running ONNX.
+- **Tests:** Added 5 unit tests in `test_upgrades.py` and `test_qwen_feedback.py` covering asymmetric 3D biomechanics, explicit left-handed tracking/telemetry, auto-detection, form/view/template persistence, and left-arm coaching cues (**`47 / 47` tests passing**, `0` leaked media files).
 
 ### Changed
 - **3D biomechanics (`instanthmr_service.py`):** Parameterized `compute_3d_biomechanics()` and `InstantHMREstimator.predict()` to compute `elbow_angle_3d`, `shoulder_angle_3d`, and `contact_above_head_m` from `L_*` or `R_*` MHR-70 joints and emit `"dominant_hand"`.
-- **Pose tracker & overlays (`badminton_pose_estimator.py`, `analysis_detail.html`):** Added `_arm_indices()` and `_hitting_connections()` so angles, hit distance, highlighted skeleton, elbow protractor arc, shuttle guide line, and client-side `<canvas id="overlayCanvas">` all switch dynamically to the active hitting arm (while drawing the opposite arm subtly as context).
+- **Pose tracker & overlays (`badminton_pose_estimator.py`, `analysis_detail.html`):** Added `_arm_indices()` and `_hitting_connections()` so angles, hit distance, highlighted arm, elbow protractor arc, shuttle guide line, and client-side `<canvas id="overlayCanvas">` all follow the active hitting arm (with the non-racket arm rendered subtly as context).
 - **AI coaching (`ollama_feedback_service.py`):** Updated `SYSTEM_PROMPT` to respect `dominant_hand` and updated `build_biomechanical_diagnoses()` to emit side-specific cues (e.g., `"left hitting elbow"`, `"left hitting shoulder"`).
 - **Video pipeline (`video_analysis_app.py`):** Forwards `analysis_model.dominant_hand` to `BadmintonVideoTracker`.
 
@@ -33,67 +32,97 @@ End-to-end **Right-Handed / Left-Handed / Auto-Detect** dominant-hand support ac
 
 ## [2.0.0] - 2026-12-24
 
-Major v2 platform upgrade replacing the legacy May 2025 stack with an Apache-2.0 detector stack, 3D pose estimation, multi-environment TrackNetV6 shuttle tracking, BWF 3D court positioning, local multimodal AI coaching, client-side interpolated `<canvas>` overlays, SHA-256 media deduplication, and full security hardening.
+Commits: `69d65e5`..`363ceca`
+
+Major v2 platform overhaul directly addressing the limitations identified in the `v1.0.0` FYP report (single-frame `shuttlecock.pt`, 2D upper-body-only pose, no footwork or court positioning, basic text-only LLM feedback, slow full-RAM encoding, duplicate media storage, and missing security hardening).
 
 ### Added
-- **3D Pose Estimation (`instanthmr_service.py`):** InstantHMR v1.1 GPU ONNX (`instanthmr-small-fit1.onnx` + `mhr-body.onnx`) with 1-Euro causal filtering, crop-first `BGR→RGB` conversion, `pose_stride=2` + exact keyframe refinement, optional TensorRT EP hook, and camera-invariant 3D joint/footwork metrics (`stance_width_m`, knee angles, `hip_shoulder_separation_deg`, `contact_above_head_m`, `heel_lift_m`).
-- **Apache-2.0 Box Detectors (`rfdetr_service.py`):** `RFDETRPersonDetector` (`rf-detr-nano.pth`, COCO `person`, `detector_stride=30`) and fine-tuned `RFDETRShuttleDetector` (`rfdetr-nano-shuttlecock.pth`, `resolution=512`, `conf >= 0.55`).
-- **TrackNetV6 Shuttle Tracker & Physics (`tracknet_service.py`, `shuttle_trajectory_service.py`):** Vendored TrackNetV6 architecture (`TrackNetBeta.pt`), lossless Conv+BN fusion, batched stride-2 `detect_batch()`, FPS-normalized `~33 ms` temporal context, pan-tolerant motion gating, 6-state 2D Kalman filter, piecewise parabolic RANSAC smoothing, wrist-proximity hit detection, and **flight-speed gating (`>= 250 px/s`, `>= 8 px`)**.
+- **3D Pose & Footwork (`instanthmr_service.py`):** InstantHMR v1.1 GPU ONNX (`instanthmr-small-fit1.onnx` + `mhr-body.onnx`) with 1-Euro causal filtering, crop-first `BGR→RGB` (`~25×` fewer pixels), `pose_stride=2` + exact keyframe refinement, optional `TensorrtExecutionProvider` FP16 hook, and camera-invariant 3D metrics (`elbow_angle_3d`, `shoulder_angle_3d`, `left/right_knee_angle_3d`, `stance_width_m`, `hip_shoulder_separation_deg`, `contact_above_head_m`, `heel_lift_m`).
+- **Apache-2.0 Box Detectors (`rfdetr_service.py`):** `RFDETRPersonDetector` (`rf-detr-nano.pth`, COCO `person`, `detector_stride=30`, `16.7 ms` GPU latency) and fine-tuned `RFDETRShuttleDetector` (`rfdetr-nano-shuttlecock.pth`, `resolution=512`, `conf >= 0.55`).
+- **TrackNetV6 Shuttle Tracker & Physics (`tracknet_service.py`, `shuttle_trajectory_service.py`):** Vendored TrackNetV6 architecture (`TrackNetBeta.pt`), lossless Conv+BN fusion, batched stride-2 `detect_batch()` (`bs=16`), FPS-normalized `~33 ms` temporal context, pan-tolerant motion gating, 6-state 2D Kalman filter, piecewise parabolic RANSAC smoothing, wrist-proximity hit detection, and **flight-speed gating (`>= 250 px/s`, `>= 8 px`)**.
 - **3D Court World & RallyLens (`court_calibration_service.py`, `court_world_3d_service.py`):** Optional `cv2.solvePnP(SOLVEPNP_IPPE)` full or partial net-anchored BWF homography calibration (`6.10 m × 13.40 m`), white-line auto-detection, extrapolated court overlays, `game_analysis` mode, and AJAX endpoints (`/detect-court/<id>/`, `/first-frame/<id>/`, `/save-calibration/<id>/`).
-- **Local Multimodal AI Coaching (`ollama_feedback_service.py`):** Upgraded to **Qwen3.5-4B Vision** via hardened `llama-server` (`127.0.0.1:8080`, `--api-key`, `mmproj-BF16.gguf`, thinking disabled), deterministic Python pre-diagnosis tags, stitched keyframe triptych images, structured section parsing, text-only retry, and Ollama fallback (`qwen3.5:4b`).
-- **UI & Playback (`analysis_detail.html`, `upload.html`, `badminton/urls.py`):** Compact KPI strip, 2-column dashboard, structured AI Coaching Report, conditional RallyLens court panel with `<canvas id="calibrationCanvas">`, client-side interpolated `<canvas id="overlayCanvas">` with layer toggles (`Skeleton`, `Shuttle Trail`, `HUD`, `Court`), HTTP `206 Partial Content` byte-range video serving (`serve_media_range()`), and frame-step controls (`-1f / +1f`, speed selector).
+- **Local Multimodal AI Coaching (`ollama_feedback_service.py`):** **Qwen3.5-4B Vision** via hardened `llama-server` (`127.0.0.1:8080`, `--api-key`, `mmproj-BF16.gguf`, thinking disabled, `NUM_CTX=2048`, `MAX_TOKENS=640`), deterministic Python pre-diagnosis tags, stitched keyframe triptych images, structured section parsing, text-only retry, and Ollama fallback (`qwen3.5:4b`).
+- **Post-Match Dashboard & Playback (`analysis_detail.html`, `upload.html`, `badminton/urls.py`):** Compact KPI strip, 2-column workspace, structured AI Coaching Report, conditional RallyLens court panel with `<canvas id="calibrationCanvas">`, client-side interpolated `<canvas id="overlayCanvas">` (`requestVideoFrameCallback`, layer toggles: `Skeleton`, `Shuttle Trail`, `HUD`, `Court`), HTTP `206 Partial Content` byte-range serving (`serve_media_range()`), and frame-step controls (`-5f / -1f / +1f / +5f`, FPS selector).
 - **Storage Deduplication & Maintenance (`models.py`, `migrations/0004_videoanalysis_video_sha256.py`, `cleanup_media.py`):** Content-addressed SHA-256 uploads (`videos/<sha[:16]>.<ext>`), reference-counted `safe_delete_unreferenced_file()` cleanup on delete/re-run, shared `outputs/playable_<sha[:16]>.mp4`, `960px` JPEG keyframes (`q=80`), and `cleanup_media` management command.
-- **Training Pipeline (`badminton/training/`):** Multi-environment dataset builder (`prepare_datasets.py`: `RacketVision`, `BilltheTsar 004–008/501–503`, rectilinear 16:9 `Badminton360`, shuttle-excluded hard negatives), `train_tracknetv6.py`, and `train_rfdetr_shuttle.py`.
-- **Automated Tests:** Added `test_media_range.py`, `test_qwen_feedback.py`, `test_upgrades.py`, and `test_security.py` (**`42 / 42` tests passing** at `v2.0.0` with isolated temp `MEDIA_ROOT`).
-- **Documentation:** Rewrote `README.md` and `requirements.txt`, and added `CHANGELOG_FROM_ORIGINAL.md`.
+- **Training Pipeline (`badminton/training/`):** Multi-environment dataset builder (`prepare_datasets.py`: `linfeng302/RacketVision`, `BilltheTsar 004–008/501–503`, rectilinear 16:9 `Badminton360`, shuttle-excluded hard negatives; living-room zips `001–003` excluded), `train_tracknetv6.py`, `train_rfdetr_shuttle.py`, and legacy `train_yolo26_shuttle.py`.
+- **Automated Tests:** Added `test_media_range.py`, `test_qwen_feedback.py`, `test_upgrades.py`, and `test_security.py` (**`42 / 42` tests passing** at `v2.0.0`, isolated temp `MEDIA_ROOT`).
 
-### Changed & Accuracy Highlights
-- **TrackNetV6 (`2,142`-sequence multi-environment val set, `1,978` negative frames, production defaults `th=0.35 → th=0.50`):**
-  - Overall **`val_F1`:** `0.4847 → 0.8581` (`+37.34 pts`)
-  - **Precision / Recall:** `0.4281 / 0.5587 → 0.9246 / 0.8006` (`+49.65 / +24.19 pts`)
-  - **Negative FPR:** `23.41% (463/1,978) → 6.07% (120/1,978)` (`3.86×` lower)
-  - **ProArena `F1` (`1,709` seqs):** `0.3743 → 0.8581` (`+48.38 pts`)
-  - **SportsHall `neg_fpr` (`433` seqs):** `3.30% → 1.80%` (`1.83×` lower)
-- **Shuttlecock Box Fallback (`913`-image / `623`-instance val set, `31.8%` negative):**
-  - Replaced AGPL-3.0 **YOLO26n** (`mAP50=0.5003`, `Precision=0.6157`, `Recall=0.4990`, `F1=0.5512`) with Apache-2.0 **RF-DETR Nano** (exported Ep 12 EMA: **`mAP50=0.5205`**, **`Precision=0.7322`**, `Recall=0.4960`, **`F1=0.5914`**; peaked Ep 11 at `mAP50=0.5403` / `Precision=0.7783`, Ep 7 at `mAP50=0.5519` / `Precision=0.7887` / `F1=0.6233`).
-- **Real-world hit detection:** Eliminated Analysis `#14` false grip hit (`f=604`) and static wall-vent false positives (`0` FPs, `5` confirmed frames at `t=2.650s`, `elbow=133.53°`); Analysis `#12` locked `4` confirmed frames (`t=1.500s`, `elbow=134.50°`).
-- **Dataset scale:** TrackNetV6 `2,747` train (`10.9%` neg) / `491` val → `10,872` train (`22.4%` static neg + `18%` online hard-neg) / `2,142` val (`26.5%` neg).
+### Changed
 - **Migrations:** Replaced diverging `0002_analysisjob.py` and `templatetags/` with `0002_videoanalysis_court_region_and_more.py`, `0003_alter_videoanalysis_court_region_and_more.py`, and `0004_videoanalysis_video_sha256.py`.
+- **Dataset scale:** TrackNetV6 `2,747` train (`10.9%` neg) / `491` val → **`10,872` train** (`22.4%` static neg + `18%` online hard-neg crops) / **`2,142` val** (`26.5%` neg; `1,709` ProArena + `433` SportsHall). Box detector dataset: **`4,772` train** (`26.4%` neg) / **`913` val** (`31.8%` neg, `623` instances, strict match/video split).
+- **Docs & deps:** Rewrote `README.md` and `requirements.txt` (removing `ultralytics` and `ollama` in favor of Apache-2.0 `rfdetr>=1.13.2`, `onnxruntime-gpu`, `pytorch-wavelets`, `hotcoco`, etc.).
+
+### Benchmarks (Before vs. After)
+
+#### TrackNetV6 (`TrackNetBeta.pt`) — Shared 2,142-Sequence Validation Split (`1,978` negative frames, `tol=6 px` at `512×288`)
+| Subset / Threshold | Metric | Before | After | Delta |
+|---|---|---:|---:|---:|
+| **All** (`th=0.35 → th=0.50` prod defaults) | **F1** | `0.4847` | **`0.8581`** | **`+37.34 pts`** |
+| All (prod defaults) | **Precision / Recall** | `0.4281 / 0.5587` | **`0.9246 / 0.8006`** | **`+49.65 / +24.19 pts`** |
+| All (prod defaults) | **Negative FPR** (`negFP / 1,978`) | `23.41%` (`463`) | **`6.07%` (`120`)** | **`3.86×` lower** |
+| All (prod defaults) | **WBCE Val Loss** | `1551.575` | **`37.516`** | **`-97.6%`** |
+| **ProArena** (`1,709` seqs, prod defaults) | **F1 / Neg FPR** | `0.3743 / 33.61%` | **`0.8581 / 8.23%`** | **`+48.38 pts` / `4.08×` lower** |
+| **SportsHall** (`433` seqs, prod defaults) | **F1 / Neg FPR** | `0.9486`* / `3.30%` | **`0.8584 / 1.80%`** | **`1.83×` lower FPR** |
+| **All** (`th=0.50` matched) | `F1 / P / R / neg_fpr` | `0.4501 / 0.5869 / 0.3650 / 7.89%` | **`0.8581 / 0.9246 / 0.8006 / 6.07%`** | **`+40.80 pts F1`** |
+| **All** (`th=0.35` matched) | `F1 / P / R / neg_fpr` | `0.4847 / 0.4281 / 0.5587 / 23.41%` | **`0.8693 / 0.8523 / 0.8870 / 13.50%`** | **`+38.46 pts F1`** |
+
+*\*The previous checkpoint overlapped `Badminton360` frames from an earlier random split; the retrained split enforces strict match/video boundaries, rectilinear 16:9 crops, unseen `BilltheTsar 004–006` halls, and hard-negative crops while nearly halving SportsHall `neg_fpr`.*
+
+#### Shuttlecock Box Fallback — Identical `913`-Image / `623`-Instance Validation Split (`31.8%` negative)
+| Model (Checkpoint) | License | Input | `mAP50` | `mAP50-95` | `Precision` | `Recall` | `F1` |
+|---|---|---:|---:|---:|---:|---:|---:|
+| YOLO26n (`best.pt`, 20 ep, Ep 19 peak `0.5021`) | `AGPL-3.0` | `960` | `0.5003` | **`0.2523`** | `0.6157` | `0.4990` | `0.5512` |
+| **RF-DETR Nano (Exported Ep 12 EMA)** | **`Apache-2.0`** | `512` | **`0.5205`** (`+2.02`) | `0.2414` | **`0.7322`** (`+11.65`) | `0.4960` | **`0.5914`** (`+4.02`) |
+| **RF-DETR Nano (Peak Ep 11 EMA)** | **`Apache-2.0`** | `512` | **`0.5403`** (`+4.00`) | `0.2377` | **`0.7783`** (`+16.26`) | `0.4960` | **`0.6059`** (`+5.47`) |
+| **RF-DETR Nano (Peak Ep 7 EMA)** | **`Apache-2.0`** | `512` | **`0.5519`** (`+5.16`) | `0.2154` | **`0.7887`** (`+17.30`) | **`0.5152`** | **`0.6233`** (`+7.21`) |
+
+#### Real-World Hit-Detection Verification
+- **Analysis `#14` (`25.37s` cold):** Eliminated false white-grip hit (`f=604`, `elbow=105.44°`) and static wall-vent false positives (`conf=0.375–0.512`) → **`0` false positives**, **`5` consecutive confirmed shuttle frames** (`f=624→644`), hit locked dead-center at **`t=2.650s`**, `elbow=133.53°`.
+- **Analysis `#12` (`11.42s` warm):** Eliminated even-parity miss skipping → **`0` false positives**, **`4` consecutive confirmed shuttle frames** (`f=352→364`), hit locked dead-center at **`t=1.500s`**, `elbow=134.50°`.
 
 ### Performance
-- **Analysis #8 end-to-end runtime:** `~125s → 19.15s` cold / **`7.23s` warm** (`~17.3×` speedup) via single-pass `cap.grab()`, zero re-encode H.264 `stream_copy_reused`, NVENC `640×360` probe fix, and client-side `<canvas>` overlay.
-- **Media storage (`badminton/media/`):** `308.68 MiB` (`234` files) → **`47.76 MiB` (`43` files)** post-cleanup (**`-84.5%`**).
-
-### Fixed
-- Fixed Windows ONNX Runtime `CUDAExecutionProvider` DLL discovery (`cudnn64_9.dll`).
-- Fixed `ValueError` on NumPy array truthiness in `extract_static_floor_frame()`.
-- Fixed stale `running_analyses` entries blocking retries after errors.
-- Fixed `Total Shot Duration: 0.000s` integer filter truncation and duplicate 3D footwork card.
-- Fixed degenerate partial-court homography corner ordering & backboard line detections.
-- Fixed truncated `Practice Drill` and unsplit `Key Adjustments` in AI coaching output.
-- Fixed RF-DETR miss-parity skipping on fast smashes (`has_recent_shuttle`).
+- **Analysis `#8` end-to-end runtime (`1920×1080`, `240 fps`, `590 → 148` ML frames):**
+  - `v1.0.0` baseline: `~125s` (full-RAM buffering + PNG → CPU `libx264`)
+  - Intermediate 2-pass streaming: `37.23s` cold / `29.22s` warm (`rawvideo` → CPU `libx264`)
+  - **`v2.0.0`:** **`19.15s` cold / `7.23s` warm** (`~17.3×` faster than `v1.0.0`; single-pass `cap.grab()`, zero re-encode H.264 `stream_copy_reused`, NVENC `640×360` probe fix, client `<canvas>` overlay).
+- **Media storage (`badminton/media/`):** `308.68 MiB` (`234` files) → **`47.76 MiB` (`43` files)** post-cleanup (**`-84.5%`**):
+  - `videos/`: `51.06 → 4.20 MiB` (`-91.8%`)
+  - `outputs/`: `232.13 → 41.24 MiB` (`-82.2%`)
+  - `frames/`: `25.49 → 2.32 MiB` (`-90.9%`)
 
 ### Security
-- Remediated **12 vulnerabilities** (`DJANGO_DEBUG=False manage.py check --deploy` → **0 warnings**):
-  - Moved `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, and `LLAMA_API_KEY` into untracked `badminton/.env`.
-  - Added `@login_required` + `_get_owned_analysis()` IDOR scoping across analysis/calibration endpoints and filtered `home()` to the current user.
-  - Removed all `@csrf_exempt` decorators and added `X-CSRFToken` on AJAX calls.
-  - Added `SecurityHeadersMiddleware` (`Content-Security-Policy`, `Permissions-Policy`), hardened cookies, `X_FRAME_OPTIONS=DENY`, `nosniff`, `Referrer-Policy`, and HTTPS/HSTS prod defaults.
-  - Added `RateLimitedLoginView`, signup/analysis/court throttles, bounded `ANALYSIS_EXECUTOR`, and streaming `FileResponse` downloads.
-  - Added video extension allowlist, `MAX_UPLOAD_SIZE`, magic-byte checks, safe media extension allowlist + headers in `serve_media_range()`, FFmpeg `-protocol_whitelist file,pipe`, `torch.load(..., weights_only=True)`, and loopback `--api-key` auth on `llama-server`.
-  - Replaced `|safe` JS injection with `json_script`, switched `.html(...)` to `.text(...)`, upgraded jQuery `3.6.0 → 3.7.1`, and added `sha384` SRI hashes to CDN assets.
+Remediated **12 vulnerabilities** (`DJANGO_DEBUG=False manage.py check --deploy` → **0 warnings**):
+- `.env`-backed `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, and `LLAMA_API_KEY`.
+- `@login_required` + `_get_owned_analysis()` IDOR scoping across analysis/calibration endpoints; `home()` filtered to current user.
+- Removed all `@csrf_exempt` decorators; added `X-CSRFToken` on AJAX calls.
+- Added `SecurityHeadersMiddleware` (`Content-Security-Policy`, `Permissions-Policy`), hardened cookies, `X_FRAME_OPTIONS=DENY`, `nosniff`, `Referrer-Policy`, and HTTPS/HSTS production defaults.
+- Added `RateLimitedLoginView`, signup/analysis/court rate limits, bounded `ANALYSIS_EXECUTOR`, and streaming `FileResponse` downloads.
+- Added video extension allowlist, `MAX_UPLOAD_SIZE`, magic-byte header checks, safe media allowlist + sandbox headers in `serve_media_range()`, FFmpeg `-protocol_whitelist file,pipe`, `torch.load(..., weights_only=True)`, and loopback `--api-key` auth on `llama-server`.
+- Replaced `|safe` JS injection with `json_script`, switched `.html(...)` to `.text(...)`, upgraded jQuery `3.6.0 → 3.7.1`, and added `sha384` SRI hashes to CDN assets.
+
+### Fixed
+- Windows ONNX Runtime `CUDAExecutionProvider` DLL discovery (`cudnn64_9.dll`).
+- NumPy array truthiness `ValueError` in `extract_static_floor_frame()`.
+- Stale `running_analyses` entries blocking retries after errors.
+- `Total Shot Duration: 0.000s` integer template-filter truncation & duplicate 3D footwork card.
+- Degenerate partial-court homography corner ordering & backboard line detections.
+- Truncated `Practice Drill` and unsplit `Key Adjustments` in AI coaching output.
+- RF-DETR miss-parity skipping on fast smashes (`has_recent_shuttle`).
 
 ### Removed
-- Removed legacy tracked model weights `badminton/shuttlecock.pt` and `badminton/yolo11n-pose.pt` from Git, and retired AGPL-3.0 `yolo26n*.pt` weights from active runtime.
+- Removed tracked legacy weights `badminton/shuttlecock.pt` and `badminton/yolo11n-pose.pt`, and retired AGPL-3.0 `yolo26n*.pt` weights from active runtime.
 - Expanded `.gitignore` to exclude model weights, LLM binaries, datasets, training runs, and vendored demo media.
 
 ---
 
 ## [1.1.0] - 2026-04-02
 
+Commit: `ffa9a99`
+
 ### Added
-- Persisted analysis job tracking (`0002_analysisjob.py` / `AnalysisJob` model) and improved download actions in `history.html` (`Download Video` / `Download Images`).
-- Added `analyzer_filters.py` template filter for floating-point addition.
+- Persisted analysis job tracking (`badminton/analyzer/migrations/0002_analysisjob.py` / `AnalysisJob` model).
+- `analyzer_filters.py` template filter for floating-point addition.
+- Separate `Download Video` and `Download Images` actions in `history.html`.
 
 ### Changed
 - Expanded `badminton_pose_estimator.py`, `ollama_feedback_service.py`, `video_analysis_app.py`, `analysis_detail.html`, and `tests.py`.
@@ -102,13 +131,77 @@ Major v2 platform upgrade replacing the legacy May 2025 stack with an Apache-2.0
 
 ## [1.0.0] - 2025-05-06
 
-Initial `DjangoBuiltFYP-main` baseline (`PR #3`).
+Commits: `55303ef`, `ce81394`, `5eae5a8`, `bbb4946` (PR #3 — **FYP Submission Baseline: KineticPoseAI**)
 
 ### Added
-- Django web app for user accounts, video upload, analysis history, and single-shot technique analysis (`smash`, `clear`, `drop_shot`).
-- 2D pose estimation with `yolo11n-pose.pt` and shuttlecock detection with `shuttlecock.pt`.
-- Text-only AI coaching via Ollama (`gemma3:4b`).
-- Initial unit test suite (`tests.py`).
+- System + user-prompted Ollama `gemma3:4b` coaching feedback with optional `context.txt`.
+- Project `README.md`, initial `requirements.txt` (6 core packages), and Ngrok setup instructions.
+- White-box and black-box automated unit test suite (`badminton/analyzer/tests.py`).
+
+### Changed
+- Cleaned up earlier working docs (`PROJECT_DOCUMENTATION.md`, `implementation_phase.md`, `migration_log.md`, `pose_estimation_documentation.md`) and stray root migration files.
+
+### Baseline Scope & Known Limitations (from FYP Report)
+- Single-shot 2D upper-body analysis only (`smash`, `clear`, `drop_shot`) via `yolo11n-pose.pt` and `shuttlecock.pt`.
+- No 3D pose, footwork metrics, court positioning, or left-handed player support.
+- Basic text-only LLM feedback, in-memory threading (`running_analyses`), `~125s` runtime on reference clip, and default Django auth without CSRF/IDOR/header hardening.
+
+---
+
+## [0.4.0] - 2025-05-05
+
+Commits: `ab63206`, `5c6f906` (PR #2)
+
+### Added
+- Initial Ollama feedback integration (`badminton/analyzer/services/ollama_feedback_service.py`) and `context.txt`.
+- Grip/shoulder angle comparisons against ideal shot thresholds with enhanced pose visualizations in `analysis_detail.html`.
+
+### Changed
+- Completed user authentication linkage on `VideoAnalysis` and updated `forms.py`, `settings.py`, and `.gitignore`.
+
+---
+
+## [0.3.0] - 2025-05-02
+
+Commits: `6f9b954`, `09e3345`, `643f16e`, `b601f5e` (PR #1)
+
+### Added
+- User-specific video analysis history (`0003_videoanalysis_user.py` squashed into `0001_initial_squashed_0004_remove_videoanalysis_hls_path.py`).
+- Django authentication templates (`registration/login.html`, `registration/signup.html`) and auth routing.
+- Interactive shot tutorial modal on `index.html`.
+- Initial `PROJECT_DOCUMENTATION.md` and `migration_log.md`.
+
+### Changed
+- Untracked `db.sqlite3` and updated `.gitignore`.
+- Moved `shuttlecock.pt` and `yolo11n-pose.pt` into `badminton/`.
+- Refactored `badminton_pose_estimator.py` and `video_analysis_app.py` to simplify video handling.
+
+### Removed
+- Removed unused HLS streaming field (`hls_path`), `nginx.conf`, `HLS_STREAMING_SETUP.md`, and Nginx Windows setup docs in favor of direct MP4 playback.
+
+---
+
+## [0.2.0] - 2025-04-17
+
+Commit: `30caa30`
+
+### Changed
+- Applied the KineticPoseAI UX colour scheme and base styling in `badminton/analyzer/templates/analyzer/base.html` as specified in the FYP design phase.
+- Cleaned up `.gitignore`.
+
+---
+
+## [0.1.0] - 2025-03-25
+
+Commits: `007724d`, `2019d07`
+
+Initial Django port from the V1–V5 Gradio prototype documented in the FYP report.
+
+### Added
+- Core Django project (`badminton/`) and `analyzer` app (`models.py`, `forms.py`, `views.py`, `urls.py`, `admin.py`, Bootstrap templates).
+- `BadmintonVideoTracker` (`yolo11n-pose.pt`, `shuttlecock.pt`) with 3-phase shot detection (`pre_hit`, `hit`, `follow_through`) for `smash`, `clear`, and `drop_shot`.
+- `DjangoVideoAnalysisApp` background processing service and initial HLS streaming + Nginx prototype.
+- Initial database migration (`0001_initial.py`, `0002_videoanalysis_hls_path.py`) and `.gitignore` rule for SQLite DB.
 
 ---
 
@@ -116,4 +209,8 @@ Initial `DjangoBuiltFYP-main` baseline (`PR #3`).
 [2.1.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v1.1.0...v2.0.0
 [1.1.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/releases/tag/v1.0.0
+[1.0.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v0.4.0...v1.0.0
+[0.4.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/releases/tag/v0.1.0

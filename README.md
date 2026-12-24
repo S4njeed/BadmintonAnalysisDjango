@@ -2,7 +2,7 @@
 
 A Django web application for 3D badminton biomechanics, shuttlecock trajectory tracking, optional BWF court calibration, and local multimodal AI coaching.
 
-> Release notes by version live in **[CHANGELOG.md](CHANGELOG.md)** (Semantic Versioning + Git tags). For deep-dive technical notes, file inventories, and full per-domain accuracy tables vs. the May 2025 baseline, see **[CHANGELOG_FROM_ORIGINAL.md](CHANGELOG_FROM_ORIGINAL.md)**.
+> Full version history (`v0.1.0` → `v2.1.0`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
 
@@ -37,7 +37,7 @@ A Django web application for 3D badminton biomechanics, shuttlecock trajectory t
 | **Security Deploy Check (`DEBUG=False`)** | `12` vulnerabilities | **`0` warnings** | Hardened |
 | **Automated Verification Suite** | — | **`47 / 47` passed** | Passing |
 
-Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG_FROM_ORIGINAL.md](CHANGELOG_FROM_ORIGINAL.md#5-verification-accuracy-benchmarks--performance-baseline)**.
+Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG.md](CHANGELOG.md#200---2026-12-24)**.
 
 ---
 
