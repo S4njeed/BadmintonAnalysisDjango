@@ -244,3 +244,42 @@ def cleanup_video_analysis_files(sender, instance, **kwargs):
         field_file = getattr(instance, field_name, None)
         if field_file and getattr(field_file, 'name', None):
             safe_delete_unreferenced_file(field_file.storage, field_file.name, exclude_pk=instance.pk)
+
+
+class AnalysisJob(models.Model):
+    """DB-persisted job record surviving server restarts and multi-worker deployments."""
+
+    STATUS_CHOICES = [
+        ('queued', 'Queued'),
+        ('starting', 'Starting'),
+        ('running', 'Running'),
+        ('completed', 'Completed'),
+        ('error', 'Error'),
+        ('cancelled', 'Cancelled'),
+    ]
+
+    analysis = models.ForeignKey(
+        VideoAnalysis,
+        on_delete=models.CASCADE,
+        related_name='jobs',
+        verbose_name=_('Analysis'),
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default='queued',
+        db_index=True,
+    )
+    progress = models.PositiveSmallIntegerField(default=0)
+    message = models.CharField(max_length=255, default='', blank=True)
+    stop_requested = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _('Analysis Job')
+        verbose_name_plural = _('Analysis Jobs')
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Job #{self.id} (Analysis #{self.analysis_id}) - {self.status}"

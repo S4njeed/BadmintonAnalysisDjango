@@ -18,19 +18,23 @@ from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
+from django.utils import timezone
+
 from .forms import VideoUploadForm, SignUpForm  # Import SignUpForm
-from .models import VideoAnalysis, compute_file_sha256, safe_delete_unreferenced_file
-from .services.ollama_feedback_service import parse_coaching_feedback
+from .models import AnalysisJob, VideoAnalysis, compute_file_sha256, safe_delete_unreferenced_file
+from .services.ollama_feedback_service import generate_feedback, parse_coaching_feedback
 from .services.video_analysis_app import DjangoVideoAnalysisApp
 
 logger = logging.getLogger(__name__)
 
-# Bounded worker pool to prevent GPU/VRAM exhaustion under concurrent requests
+# Bounded worker pools to prevent GPU/VRAM exhaustion under concurrent requests
 ANALYSIS_EXECUTOR = ThreadPoolExecutor(max_workers=max(1, int(os.environ.get('ANALYSIS_MAX_WORKERS', '1'))))
+FEEDBACK_EXECUTOR = ThreadPoolExecutor(max_workers=1)
 
-# Global dictionary to track running analysis tasks
+# In-memory live handles paired with DB-persisted AnalysisJob records
 running_analyses = {}
 _running_lock = threading.Lock()
+_ORPHAN_JOB_TIMEOUT_SEC = 1800
 
 
 def _is_rate_limited(key: str, limit: int, window_sec: int) -> bool:
@@ -237,14 +241,35 @@ def start_analysis(request, analysis_id):
         for storage, old_name in old_files_to_cleanup:
             safe_delete_unreferenced_file(storage, old_name, exclude_pk=analysis.pk)
     
-    # Create the analyzer instance
+    # Create DB-persisted job record & live handle
+    job = AnalysisJob.objects.create(
+        analysis=analysis,
+        status='starting',
+        progress=0,
+        message='Initializing analysis...',
+    )
     analyzer = DjangoVideoAnalysisApp(analysis)
+
+    def _on_progress(prog: int, msg: str) -> None:
+        AnalysisJob.objects.filter(pk=job.pk).update(
+            status='running',
+            progress=max(0, min(100, int(prog))),
+            message=str(msg)[:255],
+            updated_at=timezone.now(),
+        )
+
+    def _check_stop() -> bool:
+        return bool(AnalysisJob.objects.filter(pk=job.pk, stop_requested=True).exists())
+
+    analyzer.progress_callback = _on_progress
+    analyzer.stop_check_callback = _check_stop
     
-    # Store in running analyses - ensure the key is a string
+    # Store live handle in running analyses - ensure the key is a string
     str_analysis_id = str(analysis_id)
     with _running_lock:
         running_analyses[str_analysis_id] = {
             'analyzer': analyzer,
+            'job_id': job.id,
             'progress': 0,
             'status': 'starting',
             'message': 'Initializing analysis...',
@@ -252,45 +277,94 @@ def start_analysis(request, analysis_id):
         }
     
     # Submit to bounded worker pool instead of spawning unbounded threads
-    ANALYSIS_EXECUTOR.submit(run_analysis_thread, analysis_id, analyzer)
+    ANALYSIS_EXECUTOR.submit(run_analysis_thread, analysis_id, analyzer, job.id)
     
     return JsonResponse({
         'status': 'started',
+        'job_id': job.id,
         'message': 'Analysis started successfully'
     })
 
 
-def run_analysis_thread(analysis_id, analyzer):
-    """Run the analysis in a bounded background worker."""
+def _run_deferred_feedback(analysis_id: int, keyframe_paths: dict) -> None:
+    """Generate local Qwen3.5-4B Vision coaching asynchronously after video/metrics are saved."""
+    try:
+        analysis = VideoAnalysis.objects.filter(pk=analysis_id).first()
+        if analysis is None or not isinstance(analysis.analysis_summary, dict):
+            return
+        summary = dict(analysis.analysis_summary)
+        if summary.get('status') != 'complete':
+            return
+        try:
+            ai_feedback = generate_feedback(summary, keyframe_images=keyframe_paths or None)
+            summary['ai_feedback'] = ai_feedback
+            summary['ai_feedback_status'] = 'ready'
+        except Exception:
+            logger.exception("Async AI feedback generation failed for analysis %s", analysis_id)
+            summary['ai_feedback'] = "Could not generate AI feedback due to an error."
+            summary['ai_feedback_status'] = 'error'
+        analysis.analysis_summary = summary
+        analysis.save(update_fields=['analysis_summary', 'updated_at'])
+    except Exception:
+        logger.exception("Unhandled error persisting async AI feedback for analysis %s", analysis_id)
+
+
+def run_analysis_thread(analysis_id, analyzer, job_id=None):
+    """Run the analysis in a bounded background worker, persisting status to AnalysisJob."""
     str_analysis_id = str(analysis_id)
     
     try:
-        logger.info("Starting analysis worker for ID: %s", str_analysis_id)
+        logger.info("Starting analysis worker for ID: %s (job=%s)", str_analysis_id, job_id)
+        if job_id is not None:
+            AnalysisJob.objects.filter(pk=job_id).update(status='running', updated_at=timezone.now())
         with _running_lock:
             if str_analysis_id in running_analyses:
                 running_analyses[str_analysis_id]['status'] = 'running'
                 running_analyses[str_analysis_id]['updated_at'] = time.time()
         
-        result = analyzer.analyze_video()
+        result = analyzer.analyze_video(defer_ai_feedback=True)
         
         if result.get('status') == 'complete':
+            summary = result.get('summary') or {}
+            if summary.get('status') == 'complete':
+                FEEDBACK_EXECUTOR.submit(_run_deferred_feedback, analysis_id, result.get('keyframe_paths') or {})
+            if job_id is not None:
+                AnalysisJob.objects.filter(pk=job_id).update(
+                    status='completed',
+                    progress=100,
+                    message='Analysis completed successfully',
+                    updated_at=timezone.now(),
+                )
             with _running_lock:
                 if str_analysis_id in running_analyses:
                     running_analyses[str_analysis_id]['status'] = 'completed'
                     running_analyses[str_analysis_id]['message'] = 'Analysis completed successfully'
                     running_analyses[str_analysis_id]['updated_at'] = time.time()
-            time.sleep(10)
+            time.sleep(5)
             with _running_lock:
                 running_analyses.pop(str_analysis_id, None)
         else:
+            err_msg = str(result.get('message', 'Analysis failed'))[:255]
+            if job_id is not None:
+                AnalysisJob.objects.filter(pk=job_id).update(
+                    status='error',
+                    message=err_msg,
+                    updated_at=timezone.now(),
+                )
             with _running_lock:
                 if str_analysis_id in running_analyses:
                     running_analyses[str_analysis_id]['status'] = 'error'
-                    running_analyses[str_analysis_id]['message'] = result.get('message', 'Analysis failed')
+                    running_analyses[str_analysis_id]['message'] = err_msg
                     running_analyses[str_analysis_id]['updated_at'] = time.time()
             
     except Exception:
         logger.exception("Unhandled error in analysis worker for ID %s", str_analysis_id)
+        if job_id is not None:
+            AnalysisJob.objects.filter(pk=job_id).update(
+                status='error',
+                message='Analysis failed due to an internal error.',
+                updated_at=timezone.now(),
+            )
         with _running_lock:
             if str_analysis_id in running_analyses:
                 running_analyses[str_analysis_id]['status'] = 'error'
@@ -300,7 +374,7 @@ def run_analysis_thread(analysis_id, analyzer):
 
 @login_required
 def analysis_progress(request, analysis_id):
-    """Get the current progress of an analysis owned by the current user."""
+    """Get progress from live worker handle or DB-persisted AnalysisJob (survives restarts)."""
     try:
         analysis = _get_owned_analysis(request, analysis_id)
         analysis_id_str = str(analysis_id)
@@ -313,13 +387,33 @@ def analysis_progress(request, analysis_id):
                 return JsonResponse({
                     'status': analyzer_data['status'],
                     'progress': analyzer.progress,
-                    'message': analyzer.status_message
+                    'message': analyzer.status_message,
+                    'job_id': analyzer_data.get('job_id'),
                 })
             return JsonResponse({
                 'status': 'error',
                 'progress': 0,
                 'message': 'Analysis configuration error'
             })
+
+        # Fallback to latest DB-persisted AnalysisJob (handles server restarts / multi-worker)
+        latest_job = AnalysisJob.objects.filter(analysis=analysis).first()
+        if latest_job is not None:
+            age_sec = (timezone.now() - latest_job.updated_at).total_seconds()
+            if latest_job.status in ('starting', 'running', 'queued') and age_sec > _ORPHAN_JOB_TIMEOUT_SEC:
+                latest_job.status = 'error'
+                latest_job.message = 'Analysis job expired after server restart. Please retry.'
+                latest_job.save(update_fields=['status', 'message', 'updated_at'])
+            resp = {
+                'status': latest_job.status,
+                'progress': latest_job.progress,
+                'message': latest_job.message,
+                'job_id': latest_job.id,
+            }
+            if latest_job.status == 'completed':
+                resp['progress'] = 100
+                resp['result_url'] = reverse('analyzer:analysis_detail', args=[analysis_id])
+            return JsonResponse(resp)
         
         if analysis.is_analyzed:
             return JsonResponse({
@@ -345,27 +439,51 @@ def analysis_progress(request, analysis_id):
 
 
 @login_required
+def analysis_feedback(request, analysis_id):
+    """Return async AI coaching status & parsed sections for an owned analysis."""
+    analysis = _get_owned_analysis(request, analysis_id)
+    summary = analysis.analysis_summary if isinstance(analysis.analysis_summary, dict) else {}
+    raw_fb = summary.get('ai_feedback') or ''
+    fb_status = summary.get('ai_feedback_status')
+    if not fb_status:
+        fb_status = 'ready' if raw_fb else 'pending'
+    parsed = parse_coaching_feedback(raw_fb) if (fb_status == 'ready' and raw_fb) else None
+    return JsonResponse({
+        'status': fb_status,
+        'ai_feedback': raw_fb,
+        'parsed_feedback': parsed,
+    })
+
+
+@login_required
 def stop_analysis(request, analysis_id):
-    """Stop a running analysis owned by the current user."""
+    """Stop a running analysis owned by the current user (signals both live worker and DB job)."""
     if request.method != 'POST':
         return JsonResponse({'status': 'error', 'message': 'POST required'}, status=405)
 
-    _get_owned_analysis(request, analysis_id)
+    analysis = _get_owned_analysis(request, analysis_id)
     str_analysis_id = str(analysis_id)
     with _running_lock:
         entry = running_analyses.get(str_analysis_id)
-    if not entry:
+
+    db_updated = AnalysisJob.objects.filter(
+        analysis=analysis,
+        status__in=('queued', 'starting', 'running'),
+    ).update(stop_requested=True, message='Stop requested...', updated_at=timezone.now())
+
+    if not entry and not db_updated:
         return JsonResponse({
             'status': 'error',
             'message': 'No analysis running with this ID'
         })
-    
-    analyzer = entry['analyzer']
-    response = analyzer.request_stop()
-    
+
+    msg = 'Stop requested. Analysis will finish soon...'
+    if entry and 'analyzer' in entry:
+        msg = entry['analyzer'].request_stop()
+
     return JsonResponse({
         'status': 'stopping',
-        'message': response
+        'message': msg
     })
 
 

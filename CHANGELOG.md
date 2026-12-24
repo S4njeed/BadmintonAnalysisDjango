@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.3.0] - 2026-12-24
+
+### Added
+- **DB-persisted `AnalysisJob` model & migration `0006_analysisjob.py`:** Tracks `status` (`queued`/`starting`/`running`/`completed`/`error`/`cancelled`), `progress`, `message`, and `stop_requested` in SQLite/ORM so analysis progress and stop requests survive reloads, server restarts, and multi-worker deployments.
+- **Asynchronous AI coaching delivery (`/analysis-feedback/<id>/`):** Added `FEEDBACK_EXECUTOR`, `_run_deferred_feedback()`, and `DjangoVideoAnalysisApp.analyze_video(defer_ai_feedback=True)` so analyzed video, keyframes, angles, and 3D footwork render immediately while `Qwen3.5-4B Vision` coaching completes in the background.
+- **Safe async coaching UI (`analysis_detail.html`):** Renders a loading spinner card when `ai_feedback_status == 'pending'`, polls `/analysis-feedback/<id>/`, and populates structured sections using `.textContent` (XSS-safe).
+- **Tests:** Added `PersistentJobAndAsyncFeedbackTests` in `test_upgrades.py` (including IDOR protection on `/analysis-feedback/<id>/`).
+
+---
+
 ## [2.2.0] - 2026-12-24
 
 ### Added
@@ -229,7 +239,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.3.0...HEAD
+[2.3.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.1...v2.2.0
 [2.1.1]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.0.0...v2.1.0

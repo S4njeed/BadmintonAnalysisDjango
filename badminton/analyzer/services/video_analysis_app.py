@@ -210,6 +210,11 @@ class DjangoVideoAnalysisApp:
         # Progress tracking for async feedback
         self._progress = 0
         self._status_message = "Initializing..."
+        self.progress_callback = None
+        self.stop_check_callback = None
+        self._last_cb_time = 0.0
+        self._last_cb_progress = -1
+        self._last_cb_msg = ""
         
         # Processing settings
         self._process_interval = 2  # Process every Nth frame
@@ -251,6 +256,39 @@ class DjangoVideoAnalysisApp:
         
         self.stop_requested = True
         return "Stop requested. Analysis will finish soon..."
+
+    def _emit_progress(self, progress: int, message: str, force: bool = False) -> None:
+        self._progress = max(0, min(100, int(progress)))
+        self._status_message = str(message)
+        cb = self.progress_callback
+        if cb is None:
+            return
+        now = time.monotonic()
+        if (
+            force
+            or (now - self._last_cb_time) >= 1.0
+            or (self._progress != self._last_cb_progress and self._progress in (0, 100))
+        ):
+            self._last_cb_time = now
+            self._last_cb_progress = self._progress
+            self._last_cb_msg = self._status_message
+            try:
+                cb(self._progress, self._status_message)
+            except Exception:
+                pass
+
+    def _should_stop(self) -> bool:
+        if self.stop_requested:
+            return True
+        check_cb = self.stop_check_callback
+        if check_cb is not None:
+            try:
+                if check_cb():
+                    self.stop_requested = True
+                    return True
+            except Exception:
+                pass
+        return False
     
     def save_frame_as_image(self, frame: np.ndarray, field_name: str) -> bool:
         """
@@ -454,7 +492,7 @@ class DjangoVideoAnalysisApp:
         
         return results
     
-    def analyze_video(self) -> Dict[str, Any]:
+    def analyze_video(self, defer_ai_feedback: bool = False) -> Dict[str, Any]:
         # Ensure we have a valid model and video
         if self.analysis_model is None:
             return {
@@ -484,8 +522,7 @@ class DjangoVideoAnalysisApp:
         self._is_analyzing = True
         
         # Update status
-        self._status_message = "Starting analysis..."
-        self._progress = 0
+        self._emit_progress(0, "Starting analysis...", force=True)
         
         # Open video
         cap = cv2.VideoCapture(video_path)
@@ -590,15 +627,15 @@ class DjangoVideoAnalysisApp:
                 grays_all = prev_grays_tail + [it[4] for it in chunk_items]
                 tail_len = len(prev_grays_tail)
                 for idx_in_chunk, (f_idx, cur_t, bgr_frame, _small_bgr, small_gray) in enumerate(chunk_items):
-                    if self.stop_requested:
-                        self._status_message = f"Analysis stopped after processing {f_idx} frames"
+                    if self._should_stop():
+                        self._emit_progress(self._progress, f"Analysis stopped after processing {f_idx} frames", force=True)
                         stop_early = True
                         return True
 
                     self._frame_count = f_idx
                     if idx_in_chunk % 12 == 0:
-                        self._progress = 15 + min(70, int((f_idx / denom_frames) * 70))
-                        self._status_message = f"Analyzing frame {f_idx}/{denom_frames} ({self._progress}% complete)"
+                        prog = 15 + min(70, int((f_idx / denom_frames) * 70))
+                        self._emit_progress(prog, f"Analyzing frame {f_idx}/{denom_frames} ({prog}% complete)")
 
                     ref_pos = tail_len + idx_in_chunk - lag_ml
                     ref_gray = grays_all[ref_pos] if ref_pos >= 0 else None
@@ -729,26 +766,45 @@ class DjangoVideoAnalysisApp:
             self.analysis_summary['video_height'] = int(frame_h)
             self.analysis_summary['output_mode'] = output_mode
 
-            # --- Generate AI Feedback using local Qwen3.5-4B Vision ---
-            if self.analysis_summary.get('status') == 'complete':
-                self._status_message = "Generating AI feedback..."
-                self._progress = 95 # Update progress
+            # --- Generate AI Feedback (inline or deferred async) ---
+            keyframe_paths: Dict[str, str] = {}
+            if self.analysis_summary.get('status') == 'complete' and defer_ai_feedback:
+                self.analysis_summary['ai_feedback'] = ""
+                self.analysis_summary['ai_feedback_status'] = 'pending'
+            elif self.analysis_summary.get('status') == 'complete':
+                self._emit_progress(95, "Generating AI feedback...", force=True)
                 try:
                     ai_feedback = generate_feedback(
                         self.analysis_summary,
                         keyframe_images=self._key_frames,
                     )
                     self.analysis_summary['ai_feedback'] = ai_feedback
+                    self.analysis_summary['ai_feedback_status'] = 'ready'
                     print("AI Feedback generated successfully.")
                 except Exception as feedback_e:
                     print(f"Error generating AI feedback: {feedback_e}")
                     self.analysis_summary['ai_feedback'] = "Could not generate AI feedback due to an error."
+                    self.analysis_summary['ai_feedback_status'] = 'error'
             else:
-                 self.analysis_summary['ai_feedback'] = "AI feedback skipped due to incomplete analysis."
+                self.analysis_summary['ai_feedback'] = "AI feedback skipped due to incomplete analysis."
+                self.analysis_summary['ai_feedback_status'] = 'skipped'
             # --- End AI Feedback Generation ---
 
             # Save key frames to model
             self.save_key_frames()
+            if defer_ai_feedback and self.analysis_model is not None:
+                for phase_key, field_name in (
+                    ('pre_hit', 'pre_hit_frame'),
+                    ('hit', 'hit_frame'),
+                    ('follow_through', 'follow_through_frame'),
+                ):
+                    f_obj = getattr(self.analysis_model, field_name, None)
+                    if f_obj and getattr(f_obj, 'name', None):
+                        try:
+                            if os.path.isfile(f_obj.path):
+                                keyframe_paths[phase_key] = f_obj.path
+                        except Exception:
+                            pass
             
             # Point model output_video directly at the reused/shared playable file (no second copy)
             if self.analysis_model and output_rel_name:
@@ -774,14 +830,16 @@ class DjangoVideoAnalysisApp:
                     self.analysis_model.is_analyzed = True
                     self.analysis_model.save()
             
-            self._status_message = "Analysis complete"
-            self._progress = 100
+            self._emit_progress(100, "Analysis complete", force=True)
             
-            return {
+            ret_payload = {
                 'status': 'complete',
                 'message': 'Video analysis completed successfully',
-                'summary': self.analysis_summary
+                'summary': self.analysis_summary,
             }
+            if defer_ai_feedback and keyframe_paths:
+                ret_payload['keyframe_paths'] = keyframe_paths
+            return ret_payload
         
         except Exception as e:
             print(f"[VideoAnalysisApp] Error during analysis: {e}")

@@ -607,8 +607,123 @@
             {% endif %}
         </div>
 
-        <!-- Full-Width Structured AI Coaching Report -->
-        {% if analysis.analysis_summary and analysis.analysis_summary.ai_feedback %}
+        <!-- Full-Width Structured AI Coaching Report (or Async Pending Spinner) -->
+        {% if analysis.analysis_summary and analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}
+        <div class="col-12 mb-3" id="aiFeedbackSection">
+            <div class="card dashboard-card" id="aiFeedbackCard" data-feedback-url="{% url 'analyzer:analysis_feedback' analysis.id %}">
+                <div class="card-header py-2 d-flex justify-content-between align-items-center">
+                    <h3 class="h6 mb-0"><i class="fas fa-brain me-2"></i>AI Coaching Breakdown</h3>
+                    <span class="badge bg-warning text-dark">Generating...</span>
+                </div>
+                <div class="card-body p-4 text-center" id="aiFeedbackBody">
+                    <div class="spinner-border text-primary mb-2" role="status" aria-hidden="true"></div>
+                    <div class="small text-muted">Video and biomechanical metrics are ready. Generating local Qwen3.5-4B Vision coaching feedback...</div>
+                </div>
+            </div>
+        </div>
+        <script>
+            document.addEventListener('DOMContentLoaded', function() {
+                const card = document.getElementById('aiFeedbackCard');
+                const body = document.getElementById('aiFeedbackBody');
+                if (!card || !body) return;
+                const url = card.getAttribute('data-feedback-url');
+                const badge = card.querySelector('.card-header .badge');
+                let attempts = 0;
+
+                function makeEl(tag, cls, text) {
+                    const el = document.createElement(tag);
+                    if (cls) el.className = cls;
+                    if (text !== undefined && text !== null) el.textContent = String(text);
+                    return el;
+                }
+
+                function renderStructured(pf) {
+                    body.textContent = '';
+                    body.className = 'card-body p-3';
+                    if (badge) {
+                        badge.className = 'badge bg-light text-dark';
+                        badge.textContent = 'Qwen3.5-4B Vision';
+                    }
+                    if (!pf || !pf.is_structured) {
+                        body.appendChild(makeEl('p', 'mb-0', (pf && pf.raw) ? pf.raw : 'Coaching feedback unavailable.'));
+                        return;
+                    }
+                    if (pf.overall) {
+                        const callout = makeEl('div', 'coach-overall-callout mb-3');
+                        callout.appendChild(makeEl('div', 'small fw-bold text-uppercase text-success mb-1', 'Overall Assessment'));
+                        callout.appendChild(makeEl('p', 'mb-0', pf.overall));
+                        body.appendChild(callout);
+                    }
+                    if (Array.isArray(pf.phases) && pf.phases.length > 0) {
+                        const row = makeEl('div', 'row g-3 mb-3');
+                        pf.phases.forEach(p => {
+                            const col = makeEl('div', 'col-md-4');
+                            const box = makeEl('div', 'coach-phase-card phase-' + (p.key || 'hit'));
+                            box.appendChild(makeEl('div', 'fw-bold small text-uppercase mb-1', p.label || p.key || 'Phase'));
+                            box.appendChild(makeEl('p', 'small mb-0 text-secondary', p.text || ''));
+                            col.appendChild(box);
+                            row.appendChild(col);
+                        });
+                        body.appendChild(row);
+                    }
+                    const grid = makeEl('div', 'row g-3');
+                    const leftCol = makeEl('div', 'col-lg-5 d-flex flex-column gap-3');
+                    if (pf.footwork) {
+                        const fwBox = makeEl('div', 'p-3 bg-white border rounded h-100');
+                        fwBox.appendChild(makeEl('div', 'small fw-bold text-uppercase text-primary mb-1', 'Footwork & Court Positioning'));
+                        fwBox.appendChild(makeEl('p', 'small mb-0 text-secondary', pf.footwork));
+                        leftCol.appendChild(fwBox);
+                    }
+                    if (pf.drill) {
+                        const drillBox = makeEl('div', 'coach-drill-box');
+                        drillBox.appendChild(makeEl('div', 'small fw-bold text-uppercase text-success mb-1', 'Recommended Practice Drill'));
+                        drillBox.appendChild(makeEl('p', 'small mb-0', pf.drill));
+                        leftCol.appendChild(drillBox);
+                    }
+                    grid.appendChild(leftCol);
+                    if (Array.isArray(pf.adjustments) && pf.adjustments.length > 0) {
+                        const rightCol = makeEl('div', 'col-lg-7');
+                        rightCol.appendChild(makeEl('div', 'small fw-bold text-uppercase text-muted mb-2', 'Priority Key Adjustments'));
+                        const list = makeEl('div', 'd-flex flex-column gap-2');
+                        pf.adjustments.forEach((item, idx) => {
+                            const row = makeEl('div', 'coach-adj-item');
+                            row.appendChild(makeEl('span', 'coach-adj-num', String(idx + 1)));
+                            row.appendChild(makeEl('div', 'small', item));
+                            list.appendChild(row);
+                        });
+                        rightCol.appendChild(list);
+                        grid.appendChild(rightCol);
+                    }
+                    body.appendChild(grid);
+                }
+
+                function poll() {
+                    attempts += 1;
+                    fetch(url, { credentials: 'same-origin' })
+                        .then(r => r.ok ? r.json() : null)
+                        .then(data => {
+                            if (data && data.status === 'ready') {
+                                renderStructured(data.parsed_feedback || { is_structured: false, raw: data.ai_feedback });
+                                return;
+                            }
+                            if (data && (data.status === 'error' || data.status === 'skipped')) {
+                                body.textContent = '';
+                                body.appendChild(makeEl('p', 'mb-0 text-muted', data.ai_feedback || 'Could not generate AI coaching feedback.'));
+                                if (badge) { badge.className = 'badge bg-secondary'; badge.textContent = 'Unavailable'; }
+                                return;
+                            }
+                            if (attempts < 40) {
+                                setTimeout(poll, 1500);
+                            }
+                        })
+                        .catch(() => {
+                            if (attempts < 40) setTimeout(poll, 2500);
+                        });
+                }
+                setTimeout(poll, 800);
+            });
+        </script>
+        {% elif analysis.analysis_summary and analysis.analysis_summary.ai_feedback %}
         <div class="col-12 mb-3">
             <div class="card dashboard-card">
                 <div class="card-header py-2 d-flex justify-content-between align-items-center">

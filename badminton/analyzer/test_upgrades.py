@@ -961,3 +961,97 @@ class ShuttleAccuracyWinsTests(TestCase):
             # Without per-epoch file, falls back to checkpoint_best_ema.pth
             os.remove(ep6)
             self.assertEqual(select_best_rfdetr_checkpoint(tmp), ema)
+
+
+class PersistentJobAndAsyncFeedbackTests(TestCase):
+    def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
+
+    def test_analysis_job_persists_progress_and_stop_across_dict_clear(self):
+        from django.contrib.auth.models import User
+        from analyzer.models import AnalysisJob
+        from analyzer.views import running_analyses
+
+        user = User.objects.create_user(username="job_owner", password="StrongTestPassword!99")
+        other = User.objects.create_user(username="job_other", password="StrongTestPassword!99")
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("job.mp4", mp4, content_type="video/mp4"),
+            shot_type="smash",
+        )
+        job = AnalysisJob.objects.create(
+            analysis=obj,
+            status="running",
+            progress=42,
+            message="Analyzing frame 42/100",
+        )
+        # Simulate server restart: running_analyses dict is completely empty
+        running_analyses.pop(str(obj.id), None)
+        running_analyses.pop(obj.id, None)
+
+        self.client.force_login(user)
+        prog_res = self.client.get(reverse("analyzer:analysis_progress", args=[obj.id]))
+        self.assertEqual(prog_res.status_code, 200)
+        prog_data = prog_res.json()
+        self.assertEqual(prog_data["status"], "running")
+        self.assertEqual(prog_data["progress"], 42)
+        self.assertEqual(prog_data["job_id"], job.id)
+
+        # Stop sets DB stop_requested=True even when in-memory dict has no live handle
+        stop_res = self.client.post(reverse("analyzer:stop_analysis", args=[obj.id]))
+        self.assertEqual(stop_res.status_code, 200)
+        self.assertEqual(stop_res.json()["status"], "stopping")
+        job.refresh_from_db()
+        self.assertTrue(job.stop_requested)
+
+        # Other user cannot inspect or fetch async feedback (IDOR)
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(reverse("analyzer:analysis_feedback", args=[obj.id])).status_code, 404)
+
+    def test_deferred_feedback_endpoint_returns_pending_then_ready(self):
+        from django.contrib.auth.models import User
+
+        user = User.objects.create_user(username="fb_owner", password="StrongTestPassword!99")
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("fb.mp4", mp4, content_type="video/mp4"),
+            output_video=SimpleUploadedFile("fb_out.mp4", mp4, content_type="video/mp4"),
+            shot_type="smash",
+            is_analyzed=True,
+            analysis_summary={
+                "status": "complete",
+                "shot_type": "smash",
+                "ai_feedback": "",
+                "ai_feedback_status": "pending",
+            },
+        )
+        self.client.force_login(user)
+
+        # Detail page renders async loading spinner
+        detail_res = self.client.get(reverse("analyzer:analysis_detail", args=[obj.id]))
+        self.assertEqual(detail_res.status_code, 200)
+        self.assertIn(b"aiFeedbackCard", detail_res.content)
+
+        # Pending JSON response
+        fb_pending = self.client.get(reverse("analyzer:analysis_feedback", args=[obj.id])).json()
+        self.assertEqual(fb_pending["status"], "pending")
+
+        # Mark ready with structured coaching text
+        obj.analysis_summary["ai_feedback"] = (
+            "Overall Assessment: Good snap.\nKey Adjustments:\n1. Extend elbow.\nPractice Drill: Shadow smash."
+        )
+        obj.analysis_summary["ai_feedback_status"] = "ready"
+        obj.save()
+
+        fb_ready = self.client.get(reverse("analyzer:analysis_feedback", args=[obj.id])).json()
+        self.assertEqual(fb_ready["status"], "ready")
+        self.assertTrue(fb_ready["parsed_feedback"]["is_structured"])
+        self.assertIn("Good snap", fb_ready["parsed_feedback"]["overall"])
