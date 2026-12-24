@@ -251,6 +251,7 @@ def compute_3d_biomechanics(
     joints_3d_local: np.ndarray,
     joints_2d: np.ndarray,
     joints_3d_cam: Optional[np.ndarray] = None,
+    dominant_hand: str = "right",
 ) -> Dict[str, Any]:
     """
     Compute camera-angle-invariant 3D joint angles and footwork metrics from MHR70 joints.
@@ -260,14 +261,17 @@ def compute_3d_biomechanics(
     j2 = np.asarray(joints_2d, dtype=np.float64)
     jcam = np.asarray(joints_3d_cam, dtype=np.float64) if joints_3d_cam is not None else j3
 
-    # Elbow & shoulder (hitting arm: right side, compatible with existing tracker)
-    r_sh = j3[MHR70["R_SHOULDER"]]
-    r_el = j3[MHR70["R_ELBOW"]]
-    r_wr = j3[MHR70["R_WRIST"]]
-    r_hip = j3[MHR70["R_HIP"]]
+    hand = "left" if str(dominant_hand or "right").strip().lower() == "left" else "right"
+    side = "L" if hand == "left" else "R"
 
-    elbow_angle_3d = _angle_between_3d(r_sh - r_el, r_wr - r_el)
-    shoulder_angle_3d = _angle_between_3d(r_hip - r_sh, r_el - r_sh)
+    # Elbow & shoulder (active hitting arm)
+    hit_sh = j3[MHR70[f"{side}_SHOULDER"]]
+    hit_el = j3[MHR70[f"{side}_ELBOW"]]
+    hit_wr = j3[MHR70[f"{side}_WRIST"]]
+    hit_hip = j3[MHR70[f"{side}_HIP"]]
+
+    elbow_angle_3d = _angle_between_3d(hit_sh - hit_el, hit_wr - hit_el)
+    shoulder_angle_3d = _angle_between_3d(hit_hip - hit_sh, hit_el - hit_sh)
 
     # Lower body knee flexion (180 deg = straight leg, <130 deg = loaded lunge)
     left_knee_3d = _angle_between_3d(
@@ -293,7 +297,7 @@ def compute_3d_biomechanics(
     hip_shoulder_sep_deg = _angle_between_3d(sh_xz, hip_xz)
 
     # Y points down in camera frame -> smaller Y means higher in world
-    contact_above_head_m = float(j3[MHR70["NOSE"], 1] - j3[MHR70["R_WRIST"], 1])
+    contact_above_head_m = float(j3[MHR70["NOSE"], 1] - j3[MHR70[f"{side}_WRIST"], 1])
 
     # Positive heel_lift_m means heels are higher (smaller Y) than toe tips (on balls of feet)
     l_lift = float(j3[MHR70["L_BIG_TOE"], 1] - j3[MHR70["L_HEEL"], 1])
@@ -314,6 +318,7 @@ def compute_3d_biomechanics(
     foot_floor_y_cam = float(np.max(jcam[foot_y_indices, 1]))
 
     return {
+        "dominant_hand": hand,
         "elbow_angle_3d": round(elbow_angle_3d, 2),
         "shoulder_angle_3d": round(shoulder_angle_3d, 2),
         "left_knee_angle_3d": round(left_knee_3d, 2),
@@ -533,6 +538,7 @@ class InstantHMREstimator:
         confidences: Optional[Sequence[float]] = None,
         focal: Optional[float] = None,
         timestamp: Optional[float] = None,
+        dominant_hand: str = "right",
     ) -> List[InstantHMRResult]:
         """Run InstantHMR 3D pose estimation on detected person bounding boxes."""
         if not self.is_ready or self.network is None or self.body is None or len(bboxes) == 0:
@@ -581,7 +587,7 @@ class InstantHMREstimator:
             j3d_local = joints_3d_local[i]
             cam_trans = outs["cam_trans"][i]
             j3d_cam = j3d_local + cam_trans
-            bio = compute_3d_biomechanics(j3d_local, j2d, j3d_cam)
+            bio = compute_3d_biomechanics(j3d_local, j2d, j3d_cam, dominant_hand=dominant_hand)
             results.append(
                 InstantHMRResult(
                     bbox=boxes[i],

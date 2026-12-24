@@ -48,6 +48,28 @@
                             <div class="text-danger small">{{ form.shot_type.errors }}</div>
                         {% endif %}
                     </div>
+
+                    <div class="mb-4">
+                        <label class="form-label">
+                            <i class="fas fa-hand-paper me-2"></i>Dominant Hand (Racket Arm)
+                        </label>
+                        <div class="d-flex flex-wrap gap-4">
+                            {% for radio in form.dominant_hand %}
+                                <div class="form-check">
+                                    {{ radio.tag }}
+                                    <label class="form-check-label" for="{{ radio.id_for_label }}">
+                                        {{ radio.choice_label }}
+                                    </label>
+                                </div>
+                            {% endfor %}
+                        </div>
+                        {% if form.dominant_hand.errors %}
+                            <div class="text-danger small">{{ form.dominant_hand.errors }}</div>
+                        {% endif %}
+                        <div class="form-text text-muted">
+                            Choose Left-Handed for left-arm racket players, or Auto-Detect to infer from shuttle contact &amp; swing height.
+                        </div>
+                    </div>
                     
                     <div class="mb-3">
                         <button type="button" class="btn btn-outline-secondary btn-sm" 

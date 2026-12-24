@@ -197,6 +197,9 @@ def start_analysis(request, analysis_id):
     if payload.get('court_region') in dict(VideoAnalysis.COURT_REGIONS):
         analysis.court_region = payload['court_region']
         update_fields.append('court_region')
+    if payload.get('dominant_hand') in dict(VideoAnalysis.DOMINANT_HAND_CHOICES):
+        analysis.dominant_hand = payload['dominant_hand']
+        update_fields.append('dominant_hand')
 
     # Clear previous results if any (and collect old paths to delete if unreferenced)
     old_files_to_cleanup = []

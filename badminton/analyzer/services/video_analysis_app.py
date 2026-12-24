@@ -307,6 +307,7 @@ class DjangoVideoAnalysisApp:
         # Set up a new tracker instance for the specified shot type
         enable_3d_court = bool(getattr(self.analysis_model, 'enable_3d_court_world', False)) or (shot_type == 'game_analysis')
         court_region = getattr(self.analysis_model, 'court_region', 'full') or 'full'
+        dominant_hand = getattr(self.analysis_model, 'dominant_hand', 'right') or 'right'
         summary_data = getattr(self.analysis_model, 'analysis_summary', None)
         court_cal = {'court_region': court_region}
         if isinstance(summary_data, dict) and isinstance(summary_data.get('court_calibration'), dict):
@@ -317,6 +318,7 @@ class DjangoVideoAnalysisApp:
             target_shot_type=shot_type,
             enable_3d_court_world=enable_3d_court,
             court_calibration=court_cal,
+            dominant_hand=dominant_hand,
         )
         self._key_frames = {k: None for k in self._key_frames}
         self._frame_count = 0

@@ -120,6 +120,12 @@ class VideoAnalysis(models.Model):
         ('doubles_front', 'Front Service Area (6.10m x 1.98m)'),
         ('service_box', 'Single Service Box (3.05m x 3.96m)'),
     ]
+
+    DOMINANT_HAND_CHOICES = [
+        ('right', 'Right-Handed'),
+        ('left', 'Left-Handed'),
+        ('auto', 'Auto-Detect'),
+    ]
     
     # User association
     user = models.ForeignKey(
@@ -161,6 +167,12 @@ class VideoAnalysis(models.Model):
         choices=SHOT_TYPES,
         default='smash',
         verbose_name=_('Shot Type'),
+    )
+    dominant_hand = models.CharField(
+        max_length=10,
+        choices=DOMINANT_HAND_CHOICES,
+        default='right',
+        verbose_name=_('Dominant Hand'),
     )
     process_interval = models.PositiveIntegerField(
         default=2,

@@ -29,6 +29,7 @@ CRITICAL GROUNDING RULES:
 1. Follow the direction stated inside `diagnoses` strictly. NEVER invert a delta (e.g., if `diagnoses` says `over_extended_locked` / bend elbow by ~14.5 deg to reach 165 deg, NEVER tell the player to "extend further").
 2. Integrate visual evidence from the keyframe images (stance width, knee bend, lunge/split-step balance, grip/wrist alignment, contact height relative to head, torso rotation, shuttle proximity) without inventing metrics absent from JSON or images.
 3. Plain text only (NO markdown ** or #, no greetings, no questions, always refer to badminton/shuttlecock/racket—never ball, ~160-240 words total, finish every sentence cleanly).
+4. Respect `dominant_hand` (`left` or `right`) from the JSON and refer to that arm as the hitting/racket arm and the opposite arm as the non-racket arm.
 
 Output using these exact section headers:
 Overall Assessment: 1-2 sentences summarizing primary mechanical root cause, power/deception impact, and injury load.
@@ -209,6 +210,11 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
     in Python so local VLMs never invert directional cues.
     """
     diagnoses: Dict[str, Any] = {}
+    hand = str(analysis_summary.get("dominant_hand") or "").strip().lower()
+    arm_prefix = f"{hand} hitting " if hand in ("left", "right") else ""
+    if hand in ("left", "right"):
+        diagnoses["dominant_hand"] = hand
+
     angles = analysis_summary.get("angles") or {}
     ideal_angles = analysis_summary.get("ideal_angles") or {}
     angle_diffs = _resolve_angle_differences(analysis_summary)
@@ -218,13 +224,13 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
         ideal = ideal_angles.get(phase)
         if diff < -12.0:
             label = "cramped_too_bent"
-            cue = f"open/unfold elbow by ~{abs(diff):.1f} deg toward {ideal} deg (currently too bent at {actual} deg)"
+            cue = f"open/unfold {arm_prefix}elbow by ~{abs(diff):.1f} deg toward {ideal} deg (currently too bent at {actual} deg)"
         elif diff > 12.0:
             label = "over_extended_locked" if (isinstance(actual, (int, float)) and actual >= 174.0) else "too_straight_stiff"
-            cue = f"relax/bend elbow by ~{abs(diff):.1f} deg down toward {ideal} deg (avoid locking straight at {actual} deg)"
+            cue = f"relax/bend {arm_prefix}elbow by ~{abs(diff):.1f} deg down toward {ideal} deg (avoid locking straight at {actual} deg)"
         else:
             label = "on_target"
-            cue = f"maintain current {actual} deg alignment near {ideal} deg target"
+            cue = f"maintain current {arm_prefix}elbow {actual} deg alignment near {ideal} deg target"
         diagnoses[f"{phase}_elbow"] = {
             "status": label,
             "diff_deg": diff,
@@ -241,7 +247,7 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
     for phase, sdiff in shoulder_diffs.items():
         if abs(sdiff) > 15.0:
             s_status = "excessive_shoulder_raise" if sdiff > 0 else "low_elbow_drop"
-            s_cue = "lower hitting shoulder slightly" if sdiff > 0 else "raise hitting elbow higher at shoulder height"
+            s_cue = f"lower {arm_prefix}shoulder slightly" if sdiff > 0 else f"raise {arm_prefix}elbow higher at shoulder height"
             diagnoses[f"{phase}_shoulder"] = {"status": s_status, "diff_deg": sdiff, "cue": s_cue}
 
     # Timing checks

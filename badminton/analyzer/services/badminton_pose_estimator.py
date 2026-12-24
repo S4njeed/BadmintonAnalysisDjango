@@ -14,7 +14,7 @@ from .court_calibration_service import (
     extract_static_floor_frame,
 )
 from .court_world_3d_service import CourtWorld3D
-from .instanthmr_service import InstantHMREstimator, InstantHMRResult, keypoint_box
+from .instanthmr_service import InstantHMREstimator, InstantHMRResult, compute_3d_biomechanics, keypoint_box
 from .rfdetr_service import RFDETRPersonDetector, RFDETRShuttleDetector
 from .shuttle_trajectory_service import (
     ShuttleKalmanFilter,
@@ -65,8 +65,8 @@ def is_within_threshold(grip_angle: float, shoulder_angle: float, threshold: Dic
     )
 
 
-_FULL_BODY_CONTEXT_LINKS = [
-    (5, 6), (5, 7), (7, 9),       # Torso shoulder & non-racket left arm
+_TORSO_LEG_CONTEXT_LINKS = [
+    (5, 6),                       # Torso shoulders
     (5, 11), (6, 12), (11, 12),   # Torso sides & hips
     (11, 13), (13, 15),           # Left leg
     (12, 14), (14, 16),           # Right leg
@@ -74,7 +74,8 @@ _FULL_BODY_CONTEXT_LINKS = [
 
 
 def draw_skeleton(frame: np.ndarray, keypoints: np.ndarray, connections: List[Tuple[int, int]],
-                  color: Tuple[int, int, int], elbow_angle: Optional[float] = None) -> None:
+                  color: Tuple[int, int, int], elbow_angle: Optional[float] = None,
+                  dominant_hand: str = 'right') -> None:
     """
     Draw subtle full-body biomechanical context skeleton (shoulders, torso, hips, legs),
     highlight the active hitting arm, and draw a translucent elbow angle protractor arc.
@@ -82,11 +83,16 @@ def draw_skeleton(frame: np.ndarray, keypoints: np.ndarray, connections: List[Tu
     if keypoints is None or len(keypoints) == 0:
         return
 
+    is_left = str(dominant_hand or 'right').strip().lower() == 'left'
+    non_racket_links = [(6, 8), (8, 10)] if is_left else [(5, 7), (7, 9)]
+    ctx_links = _TORSO_LEG_CONTEXT_LINKS + non_racket_links
+    sh_idx, el_idx, wr_idx = (5, 7, 9) if is_left else (6, 8, 10)
+
     # Soft translucent full-body & stance context using ROI-sliced blending (avoids full 1080p copy)
     if len(keypoints) > 16:
         h_f, w_f = frame.shape[:2]
         valid_pts = []
-        for s_idx, e_idx in _FULL_BODY_CONTEXT_LINKS:
+        for s_idx, e_idx in ctx_links:
             if keypoints[s_idx, 2] > 0.4 and keypoints[e_idx, 2] > 0.4:
                 valid_pts.append((int(keypoints[s_idx, 0]), int(keypoints[s_idx, 1])))
                 valid_pts.append((int(keypoints[e_idx, 0]), int(keypoints[e_idx, 1])))
@@ -103,7 +109,7 @@ def draw_skeleton(frame: np.ndarray, keypoints: np.ndarray, connections: List[Tu
             if rx2 > rx1 and ry2 > ry1:
                 base_roi = frame[ry1:ry2, rx1:rx2]
                 ctx_roi = base_roi.copy()
-                for start_idx, end_idx in _FULL_BODY_CONTEXT_LINKS:
+                for start_idx, end_idx in ctx_links:
                     if keypoints[start_idx, 2] > 0.4 and keypoints[end_idx, 2] > 0.4:
                         try:
                             p1 = (int(keypoints[start_idx, 0]) - rx1, int(keypoints[start_idx, 1]) - ry1)
@@ -134,12 +140,12 @@ def draw_skeleton(frame: np.ndarray, keypoints: np.ndarray, connections: List[Tu
             except (IndexError, ValueError):
                 continue
 
-    # Kinematic protractor arc at hitting elbow (6=R_SHOULDER, 8=R_ELBOW, 10=R_WRIST)
-    if len(keypoints) > 10 and keypoints[6, 2] > 0.4 and keypoints[8, 2] > 0.4 and keypoints[10, 2] > 0.4:
+    # Kinematic protractor arc at hitting elbow
+    if len(keypoints) > wr_idx and keypoints[sh_idx, 2] > 0.4 and keypoints[el_idx, 2] > 0.4 and keypoints[wr_idx, 2] > 0.4:
         try:
-            sh = keypoints[6, :2]
-            el = keypoints[8, :2]
-            wr = keypoints[10, :2]
+            sh = keypoints[sh_idx, :2]
+            el = keypoints[el_idx, :2]
+            wr = keypoints[wr_idx, :2]
             ang1 = math.degrees(math.atan2(sh[1] - el[1], sh[0] - el[0])) % 360.0
             ang2 = math.degrees(math.atan2(wr[1] - el[1], wr[0] - el[0])) % 360.0
             sweep = (ang2 - ang1) % 360.0
@@ -302,7 +308,15 @@ class BadmintonVideoTracker:
         use_instanthmr: bool = True,
         enable_3d_court_world: bool = False,
         court_calibration: Optional[Dict] = None,
+        dominant_hand: str = 'right',
     ):
+        # Dominant hand configuration ('right', 'left', or 'auto')
+        req_hand = str(dominant_hand or 'right').strip().lower()
+        if req_hand not in ('right', 'left', 'auto'):
+            req_hand = 'right'
+        self.requested_dominant_hand = req_hand
+        self.dominant_hand = 'left' if req_hand == 'left' else 'right'
+
         # Initialize Apache-2.0 RF-DETR Nano detectors (person boxes + shuttlecock fallback) & TrackNetV6
         self.person_detector = RFDETRPersonDetector()
         self.tracknet_tracker = TrackNetV6Tracker()
@@ -342,6 +356,7 @@ class BadmintonVideoTracker:
         # Physics-based shuttle filtering & hit detection
         self.shuttle_kalman = ShuttleKalmanFilter()
         self.wrist_history: List[Tuple[int, float, float]] = []
+        self._wrist_history_by_hand: Dict[str, List[Tuple[int, float, float]]] = {'right': [], 'left': []}
         self.frame_records: Dict[int, Dict] = {}
         self._physics_hit_event: Optional[Dict] = None
         self._shuttle_outliers_rejected: int = 0
@@ -553,11 +568,34 @@ class BadmintonVideoTracker:
             self.prev_shuttle_box = None
         return result_box
 
-    def calculate_grip_angle(self, keypoints: np.ndarray) -> float:
-        # Calculate elbow joint angle between upper arm and forearm
-        wrist = keypoints[self.KEYPOINTS['RIGHT_WRIST'], :2]
-        elbow = keypoints[self.KEYPOINTS['RIGHT_ELBOW'], :2]
-        shoulder = keypoints[self.KEYPOINTS['RIGHT_SHOULDER'], :2]
+    def _arm_indices(self, hand: Optional[str] = None) -> Tuple[int, int, int]:
+        """Return (shoulder, elbow, wrist) COCO-17 keypoint indices for the given or active hand."""
+        h = str(hand or self.dominant_hand or 'right').strip().lower()
+        if h == 'left':
+            return (
+                self.KEYPOINTS['LEFT_SHOULDER'],
+                self.KEYPOINTS['LEFT_ELBOW'],
+                self.KEYPOINTS['LEFT_WRIST'],
+            )
+        return (
+            self.KEYPOINTS['RIGHT_SHOULDER'],
+            self.KEYPOINTS['RIGHT_ELBOW'],
+            self.KEYPOINTS['RIGHT_WRIST'],
+        )
+
+    def _hitting_connections(self, hand: Optional[str] = None) -> List[Tuple[int, int]]:
+        """Return hitting-arm skeleton link pairs (opposite shoulder -> shoulder -> elbow -> wrist)."""
+        h = str(hand or self.dominant_hand or 'right').strip().lower()
+        sh, el, wr = self._arm_indices(h)
+        opp_sh = self.KEYPOINTS['RIGHT_SHOULDER'] if h == 'left' else self.KEYPOINTS['LEFT_SHOULDER']
+        return [(opp_sh, sh), (sh, el), (el, wr)]
+
+    def calculate_grip_angle(self, keypoints: np.ndarray, hand: Optional[str] = None) -> float:
+        # Calculate elbow joint angle between upper arm and forearm for the active hitting arm
+        sh_idx, el_idx, wr_idx = self._arm_indices(hand)
+        wrist = keypoints[wr_idx, :2]
+        elbow = keypoints[el_idx, :2]
+        shoulder = keypoints[sh_idx, :2]
 
         # Create vectors from elbow to shoulder and elbow to wrist
         upper_arm = shoulder - elbow
@@ -574,10 +612,11 @@ class BadmintonVideoTracker:
         cos_theta = np.clip(dot_product / (norm_upper * norm_forearm), -1.0, 1.0)
         return np.degrees(np.arccos(cos_theta))
 
-    def calculate_shoulder_angle(self, keypoints: np.ndarray) -> float:
+    def calculate_shoulder_angle(self, keypoints: np.ndarray, hand: Optional[str] = None) -> float:
         # Calculate shoulder abduction angle relative to vertical torso axis
-        shoulder = keypoints[self.KEYPOINTS['RIGHT_SHOULDER'], :2]
-        elbow = keypoints[self.KEYPOINTS['RIGHT_ELBOW'], :2]
+        sh_idx, el_idx, _ = self._arm_indices(hand)
+        shoulder = keypoints[sh_idx, :2]
+        elbow = keypoints[el_idx, :2]
 
         # Vector from shoulder to elbow (upper arm)
         upper_arm = elbow - shoulder
@@ -652,7 +691,9 @@ class BadmintonVideoTracker:
 
             # Event-triggered fast path: track directly with InstantHMR without calling RF-DETR
             if hmr_active and not need_detector and self._hmr_tracked_box is not None:
-                hmr_list = self.hmr_estimator.predict(frame, [self._hmr_tracked_box], timestamp=timestamp)
+                hmr_list = self.hmr_estimator.predict(
+                    frame, [self._hmr_tracked_box], timestamp=timestamp, dominant_hand=self.dominant_hand
+                )
                 if hmr_list:
                     self._pose_run_counter += 1
                     self._last_hmr_result = hmr_list[0]
@@ -682,7 +723,9 @@ class BadmintonVideoTracker:
 
             self._last_det_box_area = max(1.0, float(target_box[2] - target_box[0]) * float(target_box[3] - target_box[1]))
             self._last_det_box_center = (0.5 * float(target_box[0] + target_box[2]), 0.5 * float(target_box[1] + target_box[3]))
-            hmr_list = self.hmr_estimator.predict(frame, [target_box], timestamp=timestamp)
+            hmr_list = self.hmr_estimator.predict(
+                frame, [target_box], timestamp=timestamp, dominant_hand=self.dominant_hand
+            )
             if not hmr_list:
                 self._hmr_tracked_box = None
                 return (frame if skip_overlay else frame.copy()), None
@@ -719,12 +762,13 @@ class BadmintonVideoTracker:
 
     def update_tracked_player(self, keypoints_data: torch.Tensor) -> None:
         # Initialize or maintain tracking of target player
+        _, _, wrist_idx = self._arm_indices()
         if self.tracked_id is None:
             valid_players = []
             for i, kp in enumerate(keypoints_data):
-                if kp.shape[0] > self.KEYPOINTS['RIGHT_WRIST']:
+                if kp.shape[0] > wrist_idx:
                     try:
-                        conf = kp[self.KEYPOINTS['RIGHT_WRIST'], 2].item()
+                        conf = kp[wrist_idx, 2].item()
                         valid_players.append((i, conf))
                     except IndexError:
                         continue
@@ -754,7 +798,7 @@ class BadmintonVideoTracker:
             return (frame if skip_overlay else frame.copy()), None
 
         keypoints = keypoints_data[self.tracked_id].numpy()
-        if keypoints.shape[0] <= self.KEYPOINTS['RIGHT_WRIST']:
+        if keypoints.shape[0] <= max(self.KEYPOINTS.values()):
             return (frame if skip_overlay else frame.copy()), None
 
         if frame_idx is None:
@@ -770,14 +814,32 @@ class BadmintonVideoTracker:
             curr_gray_small=curr_gray_small,
             ref_gray_small=ref_gray_small,
         )
-        wrist_point = keypoints[self.KEYPOINTS['RIGHT_WRIST'], :2]
+        l_wr_pt = keypoints[self.KEYPOINTS['LEFT_WRIST'], :2]
+        r_wr_pt = keypoints[self.KEYPOINTS['RIGHT_WRIST'], :2]
+        self._wrist_history_by_hand['left'].append((int(frame_idx), float(l_wr_pt[0]), float(l_wr_pt[1])))
+        self._wrist_history_by_hand['right'].append((int(frame_idx), float(r_wr_pt[0]), float(r_wr_pt[1])))
+
+        _, _, wrist_idx = self._arm_indices()
+        wrist_point = keypoints[wrist_idx, :2]
         current_distance = calculate_shuttle_distance(shuttle_box, wrist_point)
         self.wrist_history.append((int(frame_idx), float(wrist_point[0]), float(wrist_point[1])))
 
         # Prefer camera-invariant InstantHMR 3D joint angles when available
         bio3d: Optional[Dict] = None
+        bio3d_by_hand: Optional[Dict[str, Dict]] = None
         if self._last_hmr_result is not None and isinstance(self._last_hmr_result.biomechanics_3d, dict):
             bio3d = dict(self._last_hmr_result.biomechanics_3d)
+            if self.requested_dominant_hand == 'auto':
+                try:
+                    bio3d_left = compute_3d_biomechanics(
+                        self._last_hmr_result.joints_3d_local,
+                        self._last_hmr_result.joints_2d,
+                        self._last_hmr_result.joints_3d_cam,
+                        dominant_hand='left',
+                    )
+                    bio3d_by_hand = {'right': bio3d, 'left': bio3d_left}
+                except Exception:
+                    bio3d_by_hand = {'right': bio3d}
             grip_angle = float(bio3d.get('elbow_angle_3d', self.calculate_grip_angle(keypoints)))
             shoulder_angle = float(bio3d.get('shoulder_angle_3d', self.calculate_shoulder_angle(keypoints)))
             foot_y = bio3d.get('foot_floor_y_cam')
@@ -849,6 +911,7 @@ class BadmintonVideoTracker:
             'grip_angle': float(grip_angle),
             'shoulder_angle': float(shoulder_angle),
             'biomechanics_3d': bio3d,
+            'biomechanics_3d_by_hand': bio3d_by_hand,
             'court_pos': court_pos,
             'shot_phase': shot_phase,
             'pose_interpolated': bool(pose_interpolated),
@@ -1049,11 +1112,7 @@ class BadmintonVideoTracker:
         keypoints = analysis.keypoints
 
         # Draw active hitting arm chain + soft full-body context & elbow arc
-        connections = [
-            (self.KEYPOINTS['LEFT_SHOULDER'], self.KEYPOINTS['RIGHT_SHOULDER']),
-            (self.KEYPOINTS['RIGHT_SHOULDER'], self.KEYPOINTS['RIGHT_ELBOW']),
-            (self.KEYPOINTS['RIGHT_ELBOW'], self.KEYPOINTS['RIGHT_WRIST'])
-        ]
+        connections = self._hitting_connections()
         phase_colors = {
             'pre_hit': (80, 220, 120),
             'hit': (80, 80, 245),
@@ -1062,7 +1121,14 @@ class BadmintonVideoTracker:
         }
         current_color = phase_colors.get(analysis.shot_phase, phase_colors['default'])
 
-        draw_skeleton(viz_frame, keypoints, connections, current_color, elbow_angle=analysis.grip_angle)
+        draw_skeleton(
+            viz_frame,
+            keypoints,
+            connections,
+            current_color,
+            elbow_angle=analysis.grip_angle,
+            dominant_hand=self.dominant_hand,
+        )
 
         # Tapered anti-aliased comet tail for recent shuttle detections
         if self.shuttle_trajectory:
@@ -1093,7 +1159,8 @@ class BadmintonVideoTracker:
 
         # Subtle wrist-to-shuttle guide line only near impact (< 280 px)
         if shuttle_box is not None:
-            wrist_point = keypoints[self.KEYPOINTS['RIGHT_WRIST'], :2]
+            _, _, wrist_idx = self._arm_indices()
+            wrist_point = keypoints[wrist_idx, :2]
             current_distance = calculate_shuttle_distance(shuttle_box, wrist_point)
             if current_distance < 280.0:
                 shuttle_center = np.array([
@@ -1139,6 +1206,121 @@ class BadmintonVideoTracker:
             bio3d=last_bio,
         )
 
+    def _resolve_auto_dominant_hand(self, confirmed_frames: set) -> str:
+        """
+        Infer dominant (racket) hand for 'auto' mode using:
+          1. Confirmed shuttle-to-wrist minimum distance (if >= 15 px separation).
+          2. Peak wrist elevation above shoulder + peak frame-to-frame wrist speed.
+        """
+        if not self.frame_records:
+            return 'right'
+
+        min_dist = {'left': float('inf'), 'right': float('inf')}
+        peak_elev = {'left': float('-inf'), 'right': float('-inf')}
+        peak_speed = {'left': 0.0, 'right': 0.0}
+        prev_wr: Dict[str, Optional[np.ndarray]] = {'left': None, 'right': None}
+
+        for f_idx in sorted(self.frame_records.keys()):
+            rec = self.frame_records[f_idx]
+            kps = rec.get('keypoints')
+            if not isinstance(kps, np.ndarray) or kps.shape[0] <= max(self.KEYPOINTS.values()):
+                continue
+            s_box = rec.get('shuttle_box')
+            for hand in ('left', 'right'):
+                sh_i, _, wr_i = self._arm_indices(hand)
+                sh_pt = kps[sh_i, :2]
+                wr_pt = kps[wr_i, :2]
+                if f_idx in confirmed_frames and s_box is not None:
+                    d = calculate_shuttle_distance(s_box, wr_pt)
+                    if d < min_dist[hand]:
+                        min_dist[hand] = d
+                if kps[sh_i, 2] > 0.35 and kps[wr_i, 2] > 0.35:
+                    elev = float(sh_pt[1] - wr_pt[1])  # Y down: larger = higher above shoulder
+                    if elev > peak_elev[hand]:
+                        peak_elev[hand] = elev
+                if kps[wr_i, 2] > 0.35:
+                    if prev_wr[hand] is not None:
+                        spd = float(np.linalg.norm(wr_pt - prev_wr[hand]))
+                        if spd > peak_speed[hand]:
+                            peak_speed[hand] = spd
+                    prev_wr[hand] = wr_pt.copy()
+
+        # Primary signal: shuttle proximity when confirmed shuttle frames exist
+        if math.isfinite(min_dist['left']) and math.isfinite(min_dist['right']):
+            if min_dist['left'] + 15.0 < min_dist['right']:
+                return 'left'
+            if min_dist['right'] + 15.0 < min_dist['left']:
+                return 'right'
+
+        # Fallback signal: peak overhead elevation + peak wrist swing speed
+        l_score = max(0.0, peak_elev['left'] if math.isfinite(peak_elev['left']) else 0.0) + peak_speed['left']
+        r_score = max(0.0, peak_elev['right'] if math.isfinite(peak_elev['right']) else 0.0) + peak_speed['right']
+        if l_score > r_score + 10.0:
+            return 'left'
+        return 'right'
+
+    def _apply_resolved_dominant_hand(self, hand: str, confirmed_frames: set) -> None:
+        """Rewrite frame records, telemetry, and wrist history to the resolved hand without re-running ONNX."""
+        hand = 'left' if hand == 'left' else 'right'
+        if hand == self.dominant_hand:
+            return
+        self.dominant_hand = hand
+        if self._wrist_history_by_hand.get(hand):
+            self.wrist_history = list(self._wrist_history_by_hand[hand])
+
+        _, _, wr_idx = self._arm_indices(hand)
+        self.min_shuttle_distance = float('inf')
+        self.min_distance_frame = None
+        for phase in self.key_frames:
+            self.key_frames[phase] = None
+
+        rec_by_frame = {}
+        for f_idx, rec in self.frame_records.items():
+            kps = rec.get('keypoints')
+            by_hand = rec.get('biomechanics_3d_by_hand')
+            if isinstance(by_hand, dict) and isinstance(by_hand.get(hand), dict):
+                bio = dict(by_hand[hand])
+                rec['biomechanics_3d'] = bio
+                grip_ang = float(bio.get('elbow_angle_3d', self.calculate_grip_angle(kps, hand=hand)))
+                sh_ang = float(bio.get('shoulder_angle_3d', self.calculate_shoulder_angle(kps, hand=hand)))
+            elif isinstance(kps, np.ndarray) and kps.shape[0] > max(self.KEYPOINTS.values()):
+                grip_ang = float(self.calculate_grip_angle(kps, hand=hand))
+                sh_ang = float(self.calculate_shoulder_angle(kps, hand=hand))
+            else:
+                grip_ang = float(rec.get('grip_angle', 0.0))
+                sh_ang = float(rec.get('shoulder_angle', 0.0))
+            rec['grip_angle'] = grip_ang
+            rec['shoulder_angle'] = sh_ang
+
+            s_box = rec.get('shuttle_box')
+            if isinstance(kps, np.ndarray) and kps.shape[0] > wr_idx:
+                dist = calculate_shuttle_distance(s_box, kps[wr_idx, :2])
+            else:
+                dist = float('inf')
+            rec['distance'] = dist
+            rec_by_frame[int(f_idx)] = rec
+
+            if f_idx in confirmed_frames and s_box is not None and dist < self.min_shuttle_distance:
+                self.min_shuttle_distance = dist
+                self.min_distance_frame = {
+                    'frame': None,
+                    'frame_idx': int(f_idx),
+                    'keypoints': kps.copy(),
+                    'timestamp': rec['timestamp'],
+                    'shuttle_box': s_box.copy(),
+                    'distance': dist,
+                    'grip_angle': grip_ang,
+                    'shoulder_angle': sh_ang,
+                    'biomechanics_3d': rec.get('biomechanics_3d'),
+                    'court_pos': rec.get('court_pos'),
+                }
+
+        for entry in self.overlay_telemetry_frames:
+            rec = rec_by_frame.get(int(entry.get('f', -1)))
+            if rec is not None:
+                entry['g'] = round(float(rec['grip_angle']), 1)
+                entry['s'] = round(float(rec['shoulder_angle']), 1)
+
     def finalize_shot_detection(self, frames_or_video_path: Union[List[np.ndarray], str], fps: float = 30.0) -> None:
         """
         Post-process shuttle trajectory with parabolic RANSAC outlier rejection
@@ -1170,6 +1352,12 @@ class BadmintonVideoTracker:
         for entry in self.overlay_telemetry_frames:
             if entry.get('sh') is not None and int(entry.get('f', -1)) not in confirmed_frames:
                 entry['sh'] = None
+
+        if self.requested_dominant_hand == 'auto':
+            resolved = self._resolve_auto_dominant_hand(confirmed_frames)
+            if resolved != self.dominant_hand:
+                self._apply_resolved_dominant_hand(resolved, confirmed_frames)
+                print(f"[BadmintonVideoTracker] Auto-detected dominant_hand='{resolved}'")
 
         hit_event = detect_hit_frame(smoothed, self.wrist_history, fps=eff_fps)
         self._physics_hit_event = hit_event
@@ -1220,7 +1408,9 @@ class BadmintonVideoTracker:
                     x1, y1 = float(pts[:, 0].min()), float(pts[:, 1].min())
                     x2, y2 = float(pts[:, 0].max()), float(pts[:, 1].max())
                     if x2 > x1 + 16 and y2 > y1 + 16:
-                        hmr_exact = self.hmr_estimator.predict(raw_img, [[x1, y1, x2, y2]], timestamp=rec['timestamp'])
+                        hmr_exact = self.hmr_estimator.predict(
+                            raw_img, [[x1, y1, x2, y2]], timestamp=rec['timestamp'], dominant_hand=self.dominant_hand
+                        )
                         if hmr_exact:
                             kps = hmr_exact[0].coco17_2d
                             bio3d = dict(hmr_exact[0].biomechanics_3d)
@@ -1287,6 +1477,15 @@ class BadmintonVideoTracker:
                         follow_entry = _build_entry(follow_rec, 'follow_through')
                         if follow_entry is not None:
                             self.key_frames['follow_through'] = follow_entry
+
+            # If auto-detected handedness switched arms, re-render the best-proximity hit frame & guarantee phase frames
+            if self.requested_dominant_hand == 'auto' and self.min_distance_frame is not None and self.min_distance_frame.get('frame') is None:
+                md_idx = self.min_distance_frame.get('frame_idx')
+                if md_idx in self.frame_records:
+                    md_entry = _build_entry(self.frame_records[md_idx], 'hit')
+                    if md_entry is not None:
+                        self.min_distance_frame = md_entry
+                        self.key_frames['hit'] = md_entry
 
             # For Game / Match Analysis clips, guarantee representative keyframes even without a single textbook swing sequence
             if self.target_shot_type == 'game_analysis' and self.frame_records:
@@ -1456,6 +1655,8 @@ class BadmintonVideoTracker:
             summary = {
                 'status': 'complete',
                 'shot_type': self.target_shot_type,
+                'dominant_hand': self.dominant_hand,
+                'dominant_hand_requested': self.requested_dominant_hand,
                 'pose_backend': 'InstantHMR v1.1 + RF-DETR Nano' if self._used_instanthmr_frames > 0 else 'RF-DETR Nano (person)',
                 'key_frames': serializable_key_frames,
                 'timing': timing_data,
@@ -1494,6 +1695,7 @@ class BadmintonVideoTracker:
                     'width': int(self._video_size[0]),
                     'height': int(self._video_size[1]),
                     'pose_backend': '3D' if self._used_instanthmr_frames > 0 else '2D',
+                    'dominant_hand': self.dominant_hand,
                     'targets': {
                         k: v.get('grip')
                         for k, v in (self._thresholds_cache or {}).items()

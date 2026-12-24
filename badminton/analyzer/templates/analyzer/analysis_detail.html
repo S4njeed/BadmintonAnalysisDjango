@@ -184,6 +184,10 @@
             <i class="far fa-calendar-alt me-1"></i>{{ analysis.created_at|date:"F d, Y, g:i a" }}
             <span class="mx-2">|</span>
             <i class="fas fa-crosshairs me-1"></i>Shot Type: <strong>{{ analysis.get_shot_type_display }}</strong>
+            <span class="mx-2">|</span>
+            <span class="badge bg-info text-dark">
+                <i class="fas fa-hand-paper me-1"></i>{% if analysis.analysis_summary.dominant_hand %}{{ analysis.analysis_summary.dominant_hand|title }}-Handed{% if analysis.dominant_hand == 'auto' %} (auto){% endif %}{% else %}{{ analysis.get_dominant_hand_display }}{% endif %}
+            </span>
             {% if analysis.analysis_summary.pose_backend %}
                 <span class="mx-2">|</span>
                 <span class="badge bg-success">{{ analysis.analysis_summary.pose_backend }}</span>
@@ -227,6 +231,16 @@
                     <h3 class="h5 mb-3">Analysis Not Started</h3>
                     <p class="mb-3">This video has not been analyzed yet.</p>
                     <div class="mx-auto text-start border rounded p-3 bg-light mb-4" style="max-width: 540px;">
+                        <div class="mb-3">
+                            <label for="startDominantHandSelect" class="form-label small fw-semibold mb-1">
+                                <i class="fas fa-hand-paper me-1"></i>Dominant Hand (Racket Arm)
+                            </label>
+                            <select id="startDominantHandSelect" class="form-select form-select-sm">
+                                <option value="right" {% if analysis.dominant_hand == 'right' %}selected{% endif %}>Right-Handed</option>
+                                <option value="left" {% if analysis.dominant_hand == 'left' %}selected{% endif %}>Left-Handed</option>
+                                <option value="auto" {% if analysis.dominant_hand == 'auto' %}selected{% endif %}>Auto-Detect</option>
+                            </select>
+                        </div>
                         <div class="form-check form-switch mb-2">
                             <input class="form-check-input" type="checkbox" id="enable3dCourtToggle" {% if analysis.enable_3d_court_world %}checked{% endif %}>
                             <label class="form-check-label fw-semibold" for="enable3dCourtToggle">
@@ -822,7 +836,8 @@
                 contentType: "application/json",
                 data: JSON.stringify({
                     enable_3d_court_world: enable3dToggle.length ? enable3dToggle.is(':checked') : false,
-                    court_region: $('#startCourtRegionSelect').length ? $('#startCourtRegionSelect').val() : 'full'
+                    court_region: $('#startCourtRegionSelect').length ? $('#startCourtRegionSelect').val() : 'full',
+                    dominant_hand: $('#startDominantHandSelect').length ? $('#startDominantHandSelect').val() : 'right'
                 }),
                 success: function(data) {
                     if (data.status === 'started' || data.status === 'running') {
@@ -1097,8 +1112,14 @@
                         });
                     });
 
-                    const FULL_LINKS = [[5,6],[5,7],[7,9],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
-                    const HIT_LINKS = [[5,6],[6,8],[8,10]];
+                    const isLeftHand = (telemetry && telemetry.dominant_hand === 'left');
+                    const SH_IDX = isLeftHand ? 5 : 6;
+                    const EL_IDX = isLeftHand ? 7 : 8;
+                    const WR_IDX = isLeftHand ? 9 : 10;
+                    const FULL_LINKS = isLeftHand
+                        ? [[5,6],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]]
+                        : [[5,6],[5,7],[7,9],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16]];
+                    const HIT_LINKS = isLeftHand ? [[6,5],[5,7],[7,9]] : [[5,6],[6,8],[8,10]];
                     const PHASE_COL = {
                         pre_hit: '#50dc78',
                         hit: '#f55050',
@@ -1115,7 +1136,7 @@
                     let prevKpSig = '';
                     framesList.forEach(fr => {
                         if (fr && Array.isArray(fr.kp) && fr.kp.length >= 17) {
-                            const sig = `${fr.kp[6][0]},${fr.kp[6][1]}|${fr.kp[8][0]},${fr.kp[8][1]}|${fr.kp[10][0]},${fr.kp[10][1]}|${fr.kp[15][0]},${fr.kp[15][1]}`;
+                            const sig = `${fr.kp[SH_IDX][0]},${fr.kp[SH_IDX][1]}|${fr.kp[EL_IDX][0]},${fr.kp[EL_IDX][1]}|${fr.kp[WR_IDX][0]},${fr.kp[WR_IDX][1]}|${fr.kp[15][0]},${fr.kp[15][1]}`;
                             if (sig !== prevKpSig) {
                                 poseFrames.push(fr);
                                 prevKpSig = sig;
@@ -1289,10 +1310,10 @@
                                     });
                                 }
                             });
-                            if (kp[6] && kp[8] && kp[10] && kp[6][2] > 0.4 && kp[8][2] > 0.4 && kp[10][2] > 0.4) {
-                                const ex = px(kp[8][0]), ey = py(kp[8][1]);
-                                let a1 = Math.atan2(py(kp[6][1]) - ey, px(kp[6][0]) - ex);
-                                let a2 = Math.atan2(py(kp[10][1]) - ey, px(kp[10][0]) - ex);
+                            if (kp[SH_IDX] && kp[EL_IDX] && kp[WR_IDX] && kp[SH_IDX][2] > 0.4 && kp[EL_IDX][2] > 0.4 && kp[WR_IDX][2] > 0.4) {
+                                const ex = px(kp[EL_IDX][0]), ey = py(kp[EL_IDX][1]);
+                                let a1 = Math.atan2(py(kp[SH_IDX][1]) - ey, px(kp[SH_IDX][0]) - ex);
+                                let a2 = Math.atan2(py(kp[WR_IDX][1]) - ey, px(kp[WR_IDX][0]) - ex);
                                 let diff = (a2 - a1) % (Math.PI * 2);
                                 if (diff < 0) diff += Math.PI * 2;
                                 if (diff > Math.PI) { a1 = a2; diff = Math.PI * 2 - diff; }
@@ -1345,9 +1366,9 @@
                                 octx.arc(scx, scy, 2.5, 0, Math.PI * 2);
                                 octx.fillStyle = '#ff8c00';
                                 octx.fill();
-                                if (kp[10] && kp[10][2] > 0.4) {
-                                    const wx = px(kp[10][0]), wy = py(kp[10][1]);
-                                    const distPx = Math.hypot(shuttleHead[0] - kp[10][0], shuttleHead[1] - kp[10][1]);
+                                if (kp[WR_IDX] && kp[WR_IDX][2] > 0.4) {
+                                    const wx = px(kp[WR_IDX][0]), wy = py(kp[WR_IDX][1]);
+                                    const distPx = Math.hypot(shuttleHead[0] - kp[WR_IDX][0], shuttleHead[1] - kp[WR_IDX][1]);
                                     if (distPx < 280) {
                                         octx.beginPath();
                                         octx.moveTo(wx, wy);

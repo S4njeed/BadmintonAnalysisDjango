@@ -299,3 +299,21 @@ class AnalysisDetailContextTests(TestCase):
         self.assertTrue(res.context["parsed_feedback"]["is_structured"])
         self.assertIn(b"0.379s", res.content)
         self.assertNotIn(b"0.000s", res.content)
+
+    def test_diagnoses_propagate_left_dominant_hand(self):
+        from analyzer.services.ollama_feedback_service import build_biomechanical_diagnoses
+
+        summary = {
+            "shot_type": "smash",
+            "dominant_hand": "left",
+            "angles": {"hit": 140.0},
+            "ideal_angles": {"hit": 165.0},
+            "angle_differences": {"hit": -25.0},
+            "shoulder_angles": {"hit": 80.0},
+            "ideal_shoulder_angles": {"hit": 105.0},
+            "shoulder_differences": {"hit": -25.0},
+        }
+        diag = build_biomechanical_diagnoses(summary)
+        self.assertEqual(diag["dominant_hand"], "left")
+        self.assertIn("left hitting elbow", diag["hit_elbow"]["cue"])
+        self.assertIn("left hitting elbow", diag["hit_shoulder"]["cue"])

@@ -668,3 +668,200 @@ class MultimodalAndPreAnalysisTests(TestCase):
         saved = cv2.imread(obj.hit_frame.path)
         self.assertIsNotNone(saved)
         self.assertEqual(saved.shape, (540, 960, 3))
+
+
+class LeftHandedSupportTests(TestCase):
+    def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
+
+    def _make_asymmetric_mhr70(self):
+        from analyzer.services.instanthmr_service import MHR70
+
+        j3 = np.zeros((70, 3), dtype=np.float32)
+        j2 = np.zeros((70, 2), dtype=np.float32)
+        j3[MHR70["NOSE"]] = [0.0, 0.0, 0.0]
+        # Right arm bent at 90 degrees, wrist below nose
+        j3[MHR70["R_HIP"]] = [0.15, 0.60, 0.0]
+        j3[MHR70["R_SHOULDER"]] = [0.20, 0.15, 0.0]
+        j3[MHR70["R_ELBOW"]] = [0.40, 0.15, 0.0]
+        j3[MHR70["R_WRIST"]] = [0.40, 0.35, 0.0]
+        # Left arm extended straight overhead (~180 deg), wrist well above nose
+        j3[MHR70["L_HIP"]] = [-0.15, 0.60, 0.0]
+        j3[MHR70["L_SHOULDER"]] = [-0.20, 0.15, 0.0]
+        j3[MHR70["L_ELBOW"]] = [-0.20, -0.10, 0.0]
+        j3[MHR70["L_WRIST"]] = [-0.20, -0.35, 0.0]
+        # Feet
+        j3[MHR70["L_ANKLE"]] = [-0.20, 1.0, 0.0]
+        j3[MHR70["R_ANKLE"]] = [0.20, 1.0, 0.0]
+        j3[MHR70["L_HEEL"]] = [-0.20, 1.05, 0.0]
+        j3[MHR70["R_HEEL"]] = [0.20, 1.05, 0.0]
+        j3[MHR70["L_BIG_TOE"]] = [-0.20, 1.05, 0.15]
+        j3[MHR70["R_BIG_TOE"]] = [0.20, 1.05, 0.15]
+        return j3, j2
+
+    def test_compute_3d_biomechanics_left_vs_right(self):
+        from analyzer.services.instanthmr_service import compute_3d_biomechanics
+
+        j3, j2 = self._make_asymmetric_mhr70()
+        bio_r = compute_3d_biomechanics(j3, j2, dominant_hand="right")
+        bio_l = compute_3d_biomechanics(j3, j2, dominant_hand="left")
+
+        self.assertEqual(bio_r["dominant_hand"], "right")
+        self.assertAlmostEqual(bio_r["elbow_angle_3d"], 90.0, delta=0.5)
+        self.assertAlmostEqual(bio_r["contact_above_head_m"], -0.35, delta=0.01)
+
+        self.assertEqual(bio_l["dominant_hand"], "left")
+        self.assertAlmostEqual(bio_l["elbow_angle_3d"], 180.0, delta=0.5)
+        self.assertAlmostEqual(bio_l["contact_above_head_m"], 0.35, delta=0.01)
+
+    def _make_left_handed_coco17(self):
+        kp = np.zeros((17, 3), dtype=np.float32)
+        kp[:, 2] = 0.95
+        # Left arm (5, 7, 9): nearly straight overhead (180 deg)
+        kp[5, :2] = [200, 220]
+        kp[7, :2] = [200, 150]
+        kp[9, :2] = [200, 80]
+        # Right arm (6, 8, 10): bent 90 deg low
+        kp[6, :2] = [280, 220]
+        kp[8, :2] = [340, 220]
+        kp[10, :2] = [340, 290]
+        # Hips & legs
+        kp[11, :2] = [210, 340]
+        kp[12, :2] = [270, 340]
+        kp[13, :2] = [210, 420]
+        kp[14, :2] = [270, 420]
+        kp[15, :2] = [210, 500]
+        kp[16, :2] = [270, 500]
+        return kp
+
+    def test_tracker_left_handed_angles_distance_and_telemetry(self):
+        import torch
+        from analyzer.services.badminton_pose_estimator import BadmintonVideoTracker
+
+        tracker = BadmintonVideoTracker(target_shot_type="smash", use_instanthmr=False, dominant_hand="left")
+        self.assertEqual(tracker.dominant_hand, "left")
+        self.assertEqual(tracker._arm_indices(), (5, 7, 9))
+        self.assertEqual(tracker._hitting_connections(), [(6, 5), (5, 7), (7, 9)])
+
+        kp = self._make_left_handed_coco17()
+        self.assertAlmostEqual(tracker.calculate_grip_angle(kp), 180.0, delta=0.5)
+        self.assertAlmostEqual(tracker.calculate_grip_angle(kp, hand="right"), 90.0, delta=0.5)
+
+        frame = np.zeros((540, 960, 3), dtype=np.uint8)
+        tracker._video_size = (960, 540)
+        tracker.tracked_id = 0
+        # Shuttle positioned right next to left wrist (200, 80)
+        with mock.patch.object(tracker, "detect_shuttlecock", return_value=np.array([196, 76, 204, 84], dtype=np.float32)):
+            tracker.analyze_frame(frame, torch.from_numpy(kp[None, ...]), timestamp=0.1, frame_idx=1, skip_overlay=True)
+
+        rec = tracker.frame_records[1]
+        self.assertAlmostEqual(rec["grip_angle"], 180.0, delta=0.5)
+        self.assertLess(rec["distance"], 5.0)
+        self.assertAlmostEqual(tracker.overlay_telemetry_frames[0]["g"], 180.0, delta=0.5)
+
+        # Populate all key frames so summary includes dominant_hand & overlay_telemetry
+        for ph in ("pre_hit", "hit", "follow_through"):
+            tracker.key_frames[ph] = {
+                "frame": frame,
+                "keypoints": kp.copy(),
+                "timestamp": 0.1,
+                "shuttle_box": np.array([196, 76, 204, 84], dtype=np.float32),
+                "distance": 0.0,
+                "grip_angle": 180.0,
+                "shoulder_angle": 180.0,
+            }
+        summary = tracker.get_technique_summary()
+        self.assertEqual(summary["dominant_hand"], "left")
+        self.assertEqual(summary["dominant_hand_requested"], "left")
+        self.assertEqual(summary["overlay_telemetry"]["dominant_hand"], "left")
+
+    def test_tracker_auto_detects_left_handed_player(self):
+        import torch
+        from analyzer.services.badminton_pose_estimator import BadmintonVideoTracker
+
+        tracker = BadmintonVideoTracker(target_shot_type="smash", use_instanthmr=False, dominant_hand="auto")
+        frame = np.zeros((540, 960, 3), dtype=np.uint8)
+        tracker._video_size = (960, 540)
+        tracker.tracked_id = 0
+        kp = self._make_left_handed_coco17()
+
+        # Three consecutive moving shuttle frames near the left wrist (200, 80)
+        boxes = [
+            np.array([196, 10, 204, 18], dtype=np.float32),
+            np.array([196, 46, 204, 54], dtype=np.float32),
+            np.array([196, 76, 204, 84], dtype=np.float32),
+        ]
+        for idx, (box, ts) in enumerate(zip(boxes, (0.04, 0.08, 0.12)), start=1):
+            with mock.patch.object(tracker, "detect_shuttlecock", return_value=box):
+                tracker.shuttle_trajectory.append((idx, float(0.5 * (box[0] + box[2])), float(0.5 * (box[1] + box[3]))))
+                tracker.analyze_frame(frame, torch.from_numpy(kp[None, ...]), timestamp=ts, frame_idx=idx, skip_overlay=True)
+
+        tracker.finalize_shot_detection([frame, frame, frame], fps=30.0)
+        self.assertEqual(tracker.dominant_hand, "left")
+        self.assertAlmostEqual(tracker.frame_records[3]["grip_angle"], 180.0, delta=0.5)
+        self.assertAlmostEqual(tracker.overlay_telemetry_frames[-1]["g"], 180.0, delta=0.5)
+
+    def test_form_start_analysis_and_template_persist_dominant_hand(self):
+        import json
+        from django.contrib.auth.models import User
+        from analyzer.forms import VideoUploadForm
+
+        # Form defaults to 'right' when omitted and accepts 'left' / 'auto'
+        mp4_hdr = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        f_default = VideoUploadForm(
+            data={"shot_type": "smash", "process_interval": 2},
+            files={"input_video": SimpleUploadedFile("lh.mp4", mp4_hdr, content_type="video/mp4")},
+        )
+        self.assertTrue(f_default.is_valid(), f_default.errors)
+        self.assertEqual(f_default.cleaned_data["dominant_hand"], "right")
+
+        f_left = VideoUploadForm(
+            data={"shot_type": "smash", "dominant_hand": "left", "process_interval": 2},
+            files={"input_video": SimpleUploadedFile("lh2.mp4", mp4_hdr, content_type="video/mp4")},
+        )
+        self.assertTrue(f_left.is_valid(), f_left.errors)
+        self.assertEqual(f_left.cleaned_data["dominant_hand"], "left")
+
+        user = User.objects.create_user(username="lh_user", password="StrongTestPassword!99")
+        self.client.force_login(user)
+        obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("lh_view.mp4", mp4_hdr, content_type="video/mp4"),
+            shot_type="smash",
+            dominant_hand="right",
+        )
+        from analyzer.views import running_analyses
+        try:
+            with mock.patch("analyzer.views.ANALYSIS_EXECUTOR.submit"):
+                res = self.client.post(
+                    reverse("analyzer:start_analysis", args=[obj.id]),
+                    data=json.dumps({"dominant_hand": "auto"}),
+                    content_type="application/json",
+                )
+            self.assertEqual(res.status_code, 200)
+            obj.refresh_from_db()
+            self.assertEqual(obj.dominant_hand, "auto")
+        finally:
+            running_analyses.pop(str(obj.id), None)
+            running_analyses.pop(obj.id, None)
+
+        # Detail view embeds dominant_hand in overlay-telemetry-json & renders badge
+        obj.output_video = SimpleUploadedFile("lh_out.mp4", mp4_hdr, content_type="video/mp4")
+        obj.is_analyzed = True
+        obj.analysis_summary = {
+            "status": "complete",
+            "shot_type": "smash",
+            "dominant_hand": "left",
+            "overlay_telemetry": {"version": 1, "width": 960, "height": 540, "dominant_hand": "left", "frames": []},
+        }
+        obj.save()
+        detail = self.client.get(reverse("analyzer:analysis_detail", args=[obj.id]))
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn(b"Left-Handed (auto)", detail.content)
+        self.assertIn(b'"dominant_hand": "left"', detail.content)

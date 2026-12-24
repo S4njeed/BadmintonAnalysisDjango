@@ -33,6 +33,7 @@ class VideoUploadForm(forms.ModelForm):
         fields = [
             'input_video',
             'shot_type',
+            'dominant_hand',
             'process_interval',
             'source_fps',
             'enable_3d_court_world',
@@ -56,6 +57,8 @@ class VideoUploadForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
         self.fields['court_region'].required = False
         self.fields['court_region'].initial = 'full'
+        self.fields['dominant_hand'].required = False
+        self.fields['dominant_hand'].initial = 'right'
 
         # Add Bootstrap classes
         for field_name, field in self.fields.items():
@@ -72,14 +75,23 @@ class VideoUploadForm(forms.ModelForm):
             'accept': 'video/*',
         })
 
-        # Shot type as radio buttons
+        # Shot type & dominant hand as radio buttons
         self.fields['shot_type'].widget = forms.RadioSelect(
             choices=VideoAnalysis.SHOT_TYPES
         )
         self.fields['shot_type'].widget.attrs['class'] = 'form-check-input'
 
+        self.fields['dominant_hand'].widget = forms.RadioSelect(
+            choices=VideoAnalysis.DOMINANT_HAND_CHOICES
+        )
+        self.fields['dominant_hand'].widget.attrs['class'] = 'form-check-input'
+
     def clean_court_region(self):
         return self.cleaned_data.get('court_region') or 'full'
+
+    def clean_dominant_hand(self):
+        val = self.cleaned_data.get('dominant_hand') or 'right'
+        return val if val in dict(VideoAnalysis.DOMINANT_HAND_CHOICES) else 'right'
 
     def clean_input_video(self):
         uploaded = self.cleaned_data.get('input_video')
