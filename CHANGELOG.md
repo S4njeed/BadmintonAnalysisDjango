@@ -10,6 +10,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.8.0] - 2026-12-24
+
+### Added
+- **RF-DETR auto-resolution inference (`rfdetr_service.py`):** Added `_infer_ckpt_resolution()` inspecting `model_config` → `args` → `hyper_parameters` so `RFDETRShuttleDetector` loads both `512px` and `640px` checkpoints seamlessly without hardcoded resolution.
+- **Training safeguards & slim EMA export (`train_rfdetr_shuttle.py`):** Added `read_peak_metrics()`, `RFDETR_RUN_DIR` override (defaults to `runs/rfdetr_nano_shuttlecock_640` for `res >= 640`), optional `RFDETR_MIN_F1` / `RFDETR_MIN_MAP50` export gate, and updated `select_best_rfdetr_checkpoint()` to prefer slim `.pth` EMA weights (`~117 MiB`) over bulky `.ckpt` Lightning optimizer checkpoints (`~463 MiB`).
+- **Tests:** Added `test_rfdetr_shuttle_detector_auto_infers_resolution` in `test_upgrades.py`.
+
+### Changed
+- **Retrained `rfdetr-nano-shuttlecock.pth` at `640px` (slim EMA Epoch 12/12):**
+  - `val/F1`: `0.5914` → **`0.7004`** (`+10.90 pts`, vs. `512px` peak ep 6 `0.6233`: `+7.71 pts`)
+  - `val/mAP_50`: `0.5205` → **`0.6785`** (`+15.80 pts`, vs. `512px` peak ep 6 `0.5519`: `+12.66 pts`)
+  - `val/mAP_50:95`: **`0.3298`**, `mAR@500`: **`0.5055`**
+  - `val/precision`: `0.7322` → **`0.7849`** (`+5.27 pts`)
+  - `val/recall`: `0.4960` → **`0.6324`** (`+13.64 pts`)
+  - Updated SHA-256 (`f5fa655c1ae999a4059b58794371cbae6349cff8ded87ec3afaef869ca21f396`) and `size_bytes` (`122,475,454`) in `download_models.py` (`7/7` required weights verified).
+- **InstantHMR inference benchmark:** Measured `instanthmr-small-fit1.onnx` baseline at **`35.31 ms/frame`** on `CUDAExecutionProvider` (RTX 4070). Kept CUDA EP as default (optional TensorRT FP16 wheel `tensorrt-cu12-libs==10.3.0` requires a ~1.5 GB NVIDIA sdist build on Windows and was cancelled to avoid bloating the Conda env; auto-detection remains built into `instanthmr_service.py`).
+
+---
+
 ## [2.7.0] - 2026-12-24
 
 ### Added
@@ -305,7 +324,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.7.0...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.8.0...HEAD
+[2.8.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.2...v2.6.0
 [2.5.2]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.1...v2.5.2

@@ -153,6 +153,25 @@ class RFDETRPersonDetector:
         return boxes[int(np.argmax(scores))].astype(np.float32)
 
 
+def _infer_ckpt_resolution(weights_path: Optional[str], default: int = 640) -> int:
+    """Safely read saved training resolution from an RF-DETR checkpoint without failing on custom formats."""
+    if not weights_path or not os.path.isfile(weights_path):
+        return int(default)
+    try:
+        ckpt = torch.load(weights_path, map_location='cpu', weights_only=False)
+        if isinstance(ckpt, dict):
+            for key in ('model_config', 'args', 'hyper_parameters'):
+                cfg = ckpt.get(key)
+                if cfg is None:
+                    continue
+                res = cfg.get('resolution') if isinstance(cfg, dict) else getattr(cfg, 'resolution', None)
+                if isinstance(res, (int, float)) and 224 <= int(res) <= 1280:
+                    return int(res)
+    except Exception:
+        pass
+    return int(default)
+
+
 class RFDETRShuttleDetector:
     """Fine-tuned RF-DETR Nano single-class shuttlecock fallback detector."""
 
@@ -160,10 +179,9 @@ class RFDETRShuttleDetector:
         self,
         weights_path: Optional[str] = None,
         device: Optional[str] = None,
-        resolution: int = 512,
+        resolution: Optional[int] = None,
     ):
         self.device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
-        self.resolution = int(resolution)
         self.model = None
         self.is_ready = False
         self.backend_name = 'RF-DETR Nano (shuttlecock)'
@@ -179,6 +197,7 @@ class RFDETRShuttleDetector:
         ])
         resolved = next((p for p in candidates if p and os.path.exists(p)), None)
         self.weights_path = resolved
+        self.resolution = int(resolution) if resolution is not None else _infer_ckpt_resolution(resolved, default=640)
         if resolved is None:
             print("[RFDETR] rfdetr-nano-shuttlecock.pth not found; running TrackNetV6 without RF-DETR shuttle fallback.")
             return

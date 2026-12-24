@@ -89,11 +89,11 @@ MODEL_MANIFEST: List[ModelSpec] = [
         name="rfdetr-nano-shuttlecock.pth",
         rel_path="models/rfdetr-nano-shuttlecock.pth",
         group="shuttle",
-        sha256="67b7547ffece4c5943093fd44cf1ec4655a51a75cb971ac185b0de024f3bae8b",
-        size_bytes=121591304,
+        sha256="f5fa655c1ae999a4059b58794371cbae6349cff8ded87ec3afaef869ca21f396",
+        size_bytes=122475454,
         license="Apache-2.0 (custom fine-tuned)",
         custom_note=(
-            "Custom fine-tuned shuttlecock fallback checkpoint. Train locally with: "
+            "Custom fine-tuned 640px shuttlecock fallback checkpoint. Train locally with: "
             "python badminton/training/prepare_datasets.py && python badminton/training/train_rfdetr_shuttle.py"
         ),
     ),

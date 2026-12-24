@@ -2,7 +2,7 @@
 
 A Django web application for 3D badminton biomechanics, shuttlecock trajectory tracking, optional BWF court calibration, and local multimodal AI coaching.
 
-> Full version history (`v0.1.0` → `v2.7.0`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
+> Full version history (`v0.1.0` → `v2.8.0`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
 
@@ -11,7 +11,7 @@ A Django web application for 3D badminton biomechanics, shuttlecock trajectory t
 - **3D Pose & Footwork (`InstantHMR v1.1`):** GPU ONNX Runtime (`instanthmr-small-fit1.onnx` + `mhr-body.onnx`) producing camera-angle-invariant 3D elbow/shoulder/knee angles, stance width, hip-shoulder separation, contact height above head, and heel lift with a 1-Euro causal filter, `pose_stride=2` + exact keyframe refinement, and **Right-Handed / Left-Handed / Auto-Detect** dominant-hand support.
 - **Apache-2.0 Person & Shuttle Fallback Detection (`RF-DETR Nano`):** Completely replaces AGPL-3.0 YOLO (`ultralytics`) with `rfdetr 1.13.2`:
   - `rf-detr-nano.pth` (COCO `person`, `detector_stride=30`) feeding `InstantHMR v1.1`.
-  - Fine-tuned `rfdetr-nano-shuttlecock.pth` (`resolution=512`, `conf >= 0.55`) invoked on TrackNet misses (including every miss while a shuttle track is active).
+  - Fine-tuned `rfdetr-nano-shuttlecock.pth` (auto-detected `resolution=640`, `conf >= 0.55`) invoked on TrackNet misses (including every miss while a shuttle track is active).
 - **Multi-Environment Shuttlecock Tracking (`TrackNetV6` + Physics Gating):**
   - Retrained `TrackNetBeta.pt` (Conv+BN fused, batched stride-2 `detect_batch()`, dual-threshold hysteresis `0.50 → 0.32` inside a velocity-predicted corridor) trained across professional BWF arenas (`RacketVision`, `BilltheTsar 007/008/501–503`), sports halls (`BilltheTsar 004–006`, rectilinear 16:9 `Badminton360`), and hard-negative crops.
   - 6-state 2D Kalman filter, piecewise parabolic RANSAC smoothing, wrist-proximity hit detection, **flight-speed gating (`>= 250 px/s`, `>= 8 px`)**, and **launch speed (km/h) & attack angle (°)** estimation (3D court scale with torso-scale fallback).
@@ -32,12 +32,12 @@ A Django web application for 3D badminton biomechanics, shuttlecock trajectory t
 | **TrackNetV6 Precision** | `0.4281` | **`0.9246`** | **`+49.65 pts`** |
 | **TrackNetV6 Recall** | `0.5587` | **`0.8006`** | **`+24.19 pts`** |
 | **TrackNetV6 Negative FPR** (`negFP / 1,978`) | `23.41%` (`463`) | **`6.07%` (`120`)** | **`3.86×` lower** |
-| **Shuttle Box Fallback (`mAP50` / `Precision`)** | YOLO26n: `0.5003` / `0.6157` (`AGPL-3.0`) | **RF-DETR Nano: `0.5205` / `0.7322`** *(peak `0.5403` / `0.7783`)* (`Apache-2.0`) | **`+2.02` to `+4.00 pts` mAP50** · **Apache 2.0** |
+| **Shuttle Box Fallback (`mAP50` / `F1` / `Precision`)** | YOLO26n: `0.5003` / — / `0.6157` (`AGPL-3.0`) | **RF-DETR Nano 640px: `0.6785` / `0.7004` / `0.7849`** *(vs. 512px `0.5205` / `0.5914`)* (`Apache-2.0`) | **`+17.82 pts` mAP50** · **Apache 2.0** |
 | **Analysis #14 Hit Detection** | False white-grip hit (`f=604`, `105.44°`) + wall-vent FPs | **`0` FPs · `5` confirmed frames** (`t=2.650s`, `133.53°`) | Fixed |
 | **Analysis #8 End-to-End Runtime** | `~125s` | **`19.15s` cold / `7.23s` warm** | **`~17.3×` faster** |
 | **Media Storage (`badminton/media/`)** | `308.68 MiB` (`234` files) | **`47.76 MiB` (`43` files)** *(post-cleanup)* | **`-84.5%`** |
 | **Security Deploy Check (`DEBUG=False`)** | `12` vulnerabilities | **`0` warnings** | Hardened |
-| **Automated Verification Suite** | — | **`79 / 79` passed** *(incl. legacy `tests.py`)* | Passing |
+| **Automated Verification Suite** | — | **`80 / 80` passed** *(incl. legacy `tests.py`)* | Passing |
 
 Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG.md](CHANGELOG.md#200---2026-12-24)**.
 
@@ -71,7 +71,7 @@ python manage.py download_models --include-optional # also fetch instanthmr-medi
 | `badminton/models/instanthmr/instanthmr-medium-fit2.onnx` | `83.3 MB` | Optional higher-capacity 3D pose model |
 | `badminton/models/instanthmr/mhr-body.onnx` | `12.7 MB` | MHR 70-joint skeleton decoder |
 | `badminton/models/rf-detr-nano.pth` | `366.3 MB` | **Apache 2.0** — COCO person detector |
-| `badminton/models/rfdetr-nano-shuttlecock.pth` | `121.6 MB` | **Apache 2.0** — Fine-tuned shuttlecock fallback (`resolution=512`) |
+| `badminton/models/rfdetr-nano-shuttlecock.pth` | `116.8 MiB` | **Apache 2.0** — Fine-tuned shuttlecock fallback (`resolution=640`, EMA) |
 | `badminton/models/TrackNetBeta.pt` | `69.5 MB` | Multi-environment retrained TrackNetV6 weights |
 | `badminton/llm/models/Qwen3.5-4B-UD-Q4_K_XL.gguf` | `2.78 GB` | Local coaching LLM (`llama-server`) |
 | `badminton/llm/models/mmproj-BF16.gguf` | `644.3 MiB` | Multimodal vision projector for Qwen3.5-4B |

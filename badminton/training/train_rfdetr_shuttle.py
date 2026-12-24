@@ -135,11 +135,13 @@ def prepare_coco_dataset() -> None:
 
 def select_best_rfdetr_checkpoint(run_dir: str) -> Optional[str]:
     """
-    Prefer the per-epoch checkpoint matching peak val/F1 (tie-break val/mAP_50)
-    from metrics.csv; fall back cleanly to EMA / total / regular best checkpoints.
+    Prefer the per-epoch slim EMA/PTH checkpoint matching peak val/F1 (tie-break val/mAP_50)
+    from metrics.csv; fall back cleanly to checkpoint_best_ema.pth / best_total / regular
+    before considering bulky .ckpt Lightning checkpoints.
     """
     metrics_path = os.path.join(run_dir, 'metrics.csv')
     best_epoch: Optional[int] = None
+    last_epoch: Optional[int] = None
     best_key = (-1.0, -1.0)
     if os.path.isfile(metrics_path):
         with open(metrics_path, 'r', encoding='utf-8', newline='') as f:
@@ -154,19 +156,20 @@ def select_best_rfdetr_checkpoint(run_dir: str) -> Optional[str]:
                     ep_val = int(float((row.get('epoch') or '').strip()))
                 except ValueError:
                     continue
+                if last_epoch is None or ep_val > last_epoch:
+                    last_epoch = ep_val
                 key = (f1_val, map50_val)
                 if key > best_key:
                     best_key = key
                     best_epoch = ep_val
 
     if best_epoch is not None:
-        # RF-DETR writes 0-indexed epochs in metrics.csv; check both epoch and epoch+1 names
+        # Check slim per-epoch .pth weights first (avoid 4x larger .ckpt optimizer checkpoints)
         for ep_num in (best_epoch, best_epoch + 1):
             for pattern in (
                 f'checkpoint_{ep_num:02d}_ema.pth',
                 f'checkpoint_{ep_num:02d}.pth',
                 f'checkpoint{ep_num:04d}.pth',
-                f'checkpoint_{ep_num:02d}.ckpt',
                 f'checkpoint_{ep_num}.pth',
             ):
                 cand = os.path.join(run_dir, pattern)
@@ -178,7 +181,49 @@ def select_best_rfdetr_checkpoint(run_dir: str) -> Optional[str]:
         os.path.join(run_dir, 'checkpoint_best_total.pth'),
         os.path.join(run_dir, 'checkpoint_best_regular.pth'),
     ]
-    return next((p for p in fallback_candidates if os.path.isfile(p)), None)
+    best_slim = next((p for p in fallback_candidates if os.path.isfile(p)), None)
+    if best_slim is not None and (best_epoch is None or last_epoch is None or best_epoch == last_epoch):
+        return best_slim
+
+    if best_epoch is not None:
+        for ep_num in (best_epoch, best_epoch + 1):
+            ckpt = os.path.join(run_dir, f'checkpoint_{ep_num:02d}.ckpt')
+            if os.path.isfile(ckpt):
+                return ckpt
+
+    return best_slim
+
+
+def read_peak_metrics(run_dir: str) -> Dict[str, Optional[float]]:
+    """Return peak val/F1 row metrics from metrics.csv."""
+    best: Dict[str, Optional[float]] = {
+        'epoch': None, 'val/F1': None, 'val/mAP_50': None, 'val/precision': None, 'val/recall': None
+    }
+    metrics_path = os.path.join(run_dir, 'metrics.csv')
+    best_key = (-1.0, -1.0)
+    if not os.path.isfile(metrics_path):
+        return best
+    with open(metrics_path, 'r', encoding='utf-8', newline='') as f:
+        for row in csv.DictReader(f):
+            f1_raw = (row.get('val/F1') or '').strip()
+            if not f1_raw:
+                continue
+            try:
+                f1_val = float(f1_raw)
+                map50_val = float((row.get('val/mAP_50') or '0').strip() or 0.0)
+                ep_val = int(float((row.get('epoch') or '0').strip() or 0))
+            except ValueError:
+                continue
+            if (f1_val, map50_val) > best_key:
+                best_key = (f1_val, map50_val)
+                best = {
+                    'epoch': float(ep_val),
+                    'val/F1': f1_val,
+                    'val/mAP_50': map50_val,
+                    'val/precision': float(row['val/precision']) if (row.get('val/precision') or '').strip() else None,
+                    'val/recall': float(row['val/recall']) if (row.get('val/recall') or '').strip() else None,
+                }
+    return best
 
 
 def main():
@@ -193,15 +238,21 @@ def main():
 
     from rfdetr import RFDETRNano
 
-    os.makedirs(RUN_OUT_DIR, exist_ok=True)
     batch_size = int(os.environ.get('RFDETR_BATCH_SIZE', '4'))
     grad_accum = int(os.environ.get('RFDETR_GRAD_ACCUM', '4'))
     epochs = int(os.environ.get('RFDETR_EPOCHS', '12'))
     resolution = int(os.environ.get('RFDETR_RES', '640'))
+    default_run_dir = (
+        os.path.join(BASE_DIR, 'training', 'runs', 'rfdetr_nano_shuttlecock_640')
+        if resolution >= 640
+        else RUN_OUT_DIR
+    )
+    run_out_dir = os.environ.get('RFDETR_RUN_DIR', default_run_dir)
+    os.makedirs(run_out_dir, exist_ok=True)
 
     print(
         f"Training RFDETRNano shuttlecock detector: res={resolution}, epochs={epochs}, "
-        f"batch={batch_size}, grad_accum={grad_accum}"
+        f"batch={batch_size}, grad_accum={grad_accum}, out={run_out_dir}"
     )
     model = RFDETRNano(
         pretrain_weights=PRETRAIN_WEIGHTS,
@@ -210,7 +261,7 @@ def main():
     )
     model.train(
         dataset_dir=COCO_OUT_DIR,
-        output_dir=RUN_OUT_DIR,
+        output_dir=run_out_dir,
         epochs=epochs,
         batch_size=batch_size,
         grad_accum_steps=grad_accum,
@@ -225,9 +276,23 @@ def main():
         dataset_file='roboflow',
     )
 
-    best_ckpt = select_best_rfdetr_checkpoint(RUN_OUT_DIR)
+    peak = read_peak_metrics(run_out_dir)
+    print(f"Peak metrics in {run_out_dir}: {peak}")
+    best_ckpt = select_best_rfdetr_checkpoint(run_out_dir)
     if best_ckpt is None:
-        raise FileNotFoundError(f"No best checkpoint found in {RUN_OUT_DIR}")
+        raise FileNotFoundError(f"No best checkpoint found in {run_out_dir}")
+
+    min_f1_raw = os.environ.get('RFDETR_MIN_F1', '').strip()
+    min_map50_raw = os.environ.get('RFDETR_MIN_MAP50', '').strip()
+    if min_f1_raw or min_map50_raw:
+        f1_ok = (not min_f1_raw) or (peak['val/F1'] is not None and peak['val/F1'] >= float(min_f1_raw))
+        map_ok = (not min_map50_raw) or (peak['val/mAP_50'] is not None and peak['val/mAP_50'] >= float(min_map50_raw))
+        if not (f1_ok or map_ok):
+            print(
+                f"Skipping export: peak F1={peak['val/F1']} / mAP50={peak['val/mAP_50']} "
+                f"did not beat baseline thresholds (F1>={min_f1_raw or 'n/a'}, mAP50>={min_map50_raw or 'n/a'})."
+            )
+            return
 
     os.makedirs(os.path.dirname(EXPORT_WEIGHTS), exist_ok=True)
     shutil.copy2(best_ckpt, EXPORT_WEIGHTS)

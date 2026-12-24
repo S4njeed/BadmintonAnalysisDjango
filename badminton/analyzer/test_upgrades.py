@@ -986,6 +986,27 @@ class ShuttleAccuracyWinsTests(TestCase):
             os.remove(ep6)
             self.assertEqual(select_best_rfdetr_checkpoint(tmp), ema)
 
+    def test_rfdetr_shuttle_detector_auto_infers_resolution(self):
+        import torch
+        from analyzer.services.rfdetr_service import RFDETRShuttleDetector
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt_path = os.path.join(tmp, "shuttle_640.pth")
+            torch.save({"model_config": {"resolution": 640}}, ckpt_path)
+            with mock.patch("analyzer.services.rfdetr_service._get_cached_rfdetr_nano") as mock_load:
+                det = RFDETRShuttleDetector(weights_path=ckpt_path, device="cpu")
+                self.assertTrue(det.is_ready)
+                self.assertEqual(det.resolution, 640)
+                self.assertEqual(mock_load.call_args.kwargs.get("resolution"), 640)
+
+            ckpt_512 = os.path.join(tmp, "shuttle_512.pth")
+            torch.save({"model_config": {"resolution": 512}}, ckpt_512)
+            with mock.patch("analyzer.services.rfdetr_service._get_cached_rfdetr_nano") as mock_load:
+                det2 = RFDETRShuttleDetector(weights_path=ckpt_512, device="cpu")
+                self.assertTrue(det2.is_ready)
+                self.assertEqual(det2.resolution, 512)
+                self.assertEqual(mock_load.call_args.kwargs.get("resolution"), 512)
+
 
 class PersistentJobAndAsyncFeedbackTests(TestCase):
     def setUp(self):
