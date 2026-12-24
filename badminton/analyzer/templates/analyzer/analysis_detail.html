@@ -1083,6 +1083,43 @@
                                     </div>
                                 </div>
                             </div>
+
+                            {% if analysis.analysis_summary.rally_analysis %}
+                            <div class="p-3 rounded mt-3" style="background: #1e293b; border: 1px solid #334155;">
+                                <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                                    <h5 class="h6 text-info mb-0"><i class="fas fa-stream me-1"></i>Rally Stroke Timeline</h5>
+                                    <div class="d-flex flex-wrap gap-1">
+                                        <span class="badge bg-info text-dark">Strokes: {{ analysis.analysis_summary.rally_analysis.stroke_count|default:0 }}</span>
+                                        <span class="badge bg-secondary">Duration: {{ analysis.analysis_summary.rally_analysis.rally_duration_s|default:0 }}s</span>
+                                        <span class="badge bg-primary">Players: {{ analysis.analysis_summary.rally_analysis.players_detected|default:0 }}</span>
+                                    </div>
+                                </div>
+                                {% if analysis.analysis_summary.rally_analysis.stroke_type_counts %}
+                                <div class="d-flex flex-wrap gap-1 mb-2">
+                                    {% for stype, scount in analysis.analysis_summary.rally_analysis.stroke_type_counts.items %}
+                                    <span class="badge bg-dark border border-secondary text-uppercase">{{ stype }}: {{ scount }}</span>
+                                    {% endfor %}
+                                </div>
+                                {% endif %}
+                                <div class="d-flex flex-wrap gap-2" id="rallyStrokeTimeline">
+                                    {% for st in analysis.analysis_summary.rally_analysis.strokes %}
+                                    <button type="button"
+                                            class="btn btn-sm rally-stroke-btn {% if st.stroke_type == 'smash' %}btn-outline-danger{% elif st.stroke_type == 'clear' %}btn-outline-info{% elif st.stroke_type == 'drop' %}btn-outline-success{% else %}btn-outline-warning{% endif %}"
+                                            data-timestamp="{{ st.timestamp }}">
+                                        #{{ st.stroke_index }} {{ st.stroke_type|title }} · {{ st.timestamp|floatformat:2 }}s
+                                        {% if st.player_role != 'unknown' %}<span class="ms-1 opacity-75">({{ st.player_role|title }})</span>{% endif %}
+                                    </button>
+                                    {% empty %}
+                                    <span class="small text-secondary">No multi-stroke reversals detected in this clip.</span>
+                                    {% endfor %}
+                                </div>
+                                <div class="small text-secondary mt-2">
+                                    Map legend: <span style="color:#38bdf8;">●</span> Near player · <span style="color:#f59e0b;">●</span> Far player ·
+                                    <span style="color:#ef4444;">●</span> Smash landing · <span style="color:#60a5fa;">●</span> Clear · <span style="color:#22c55e;">●</span> Drop
+                                </div>
+                            </div>
+                            {{ analysis.analysis_summary.rally_analysis|json_script:"rally-analysis-json" }}
+                            {% endif %}
                         </div>
                     </div>
                 </div>
@@ -1939,6 +1976,74 @@
                 console.warn('Invalid court world JSON');
             }
         }
+
+        function renderRallyOverlay(rallyData) {
+            const markersGroup = document.getElementById('courtMarkers');
+            if (!markersGroup || !rallyData) return;
+            const svgNs = "http://www.w3.org/2000/svg";
+            const toSvgX = (xm) => Math.max(4, Math.min(301, (xm / 6.10) * 305));
+            const toSvgY = (ym) => Math.max(4, Math.min(666, (ym / 13.40) * 670));
+
+            const roleColors = { near: '#38bdf8', far: '#f59e0b' };
+            const posByRole = rallyData.player_positions_by_role || {};
+            Object.entries(posByRole).forEach(([role, pts]) => {
+                if (!Array.isArray(pts)) return;
+                pts.forEach(p => {
+                    if (!p || typeof p.x_m !== 'number' || typeof p.y_m !== 'number') return;
+                    const dot = document.createElementNS(svgNs, 'circle');
+                    dot.setAttribute('cx', toSvgX(p.x_m).toFixed(1));
+                    dot.setAttribute('cy', toSvgY(p.y_m).toFixed(1));
+                    dot.setAttribute('r', '4');
+                    dot.setAttribute('fill', roleColors[role] || '#cbd5e1');
+                    dot.setAttribute('fill-opacity', '0.55');
+                    markersGroup.appendChild(dot);
+                });
+            });
+
+            const landingColors = { smash: '#ef4444', clear: '#60a5fa', drop: '#22c55e', drive: '#facc15', lift: '#a78bfa', net: '#fb923c' };
+            const landings = rallyData.landing_points || [];
+            landings.forEach(lp => {
+                if (!lp || typeof lp.x_m !== 'number' || typeof lp.y_m !== 'number') return;
+                const halo = document.createElementNS(svgNs, 'circle');
+                halo.setAttribute('cx', toSvgX(lp.x_m).toFixed(1));
+                halo.setAttribute('cy', toSvgY(lp.y_m).toFixed(1));
+                halo.setAttribute('r', '10');
+                halo.setAttribute('fill', landingColors[lp.stroke_type] || '#facc15');
+                halo.setAttribute('fill-opacity', '0.28');
+                markersGroup.appendChild(halo);
+
+                const pin = document.createElementNS(svgNs, 'circle');
+                pin.setAttribute('cx', toSvgX(lp.x_m).toFixed(1));
+                pin.setAttribute('cy', toSvgY(lp.y_m).toFixed(1));
+                pin.setAttribute('r', '5');
+                pin.setAttribute('fill', landingColors[lp.stroke_type] || '#facc15');
+                pin.setAttribute('stroke', '#0f172a');
+                pin.setAttribute('stroke-width', '1.5');
+                markersGroup.appendChild(pin);
+            });
+        }
+
+        const rallyJsonEl = document.getElementById('rally-analysis-json');
+        if (rallyJsonEl) {
+            try {
+                const rallyParsed = JSON.parse(rallyJsonEl.textContent);
+                if (rallyParsed) renderRallyOverlay(rallyParsed);
+            } catch (err) {
+                console.warn('Invalid rally analysis JSON');
+            }
+        }
+
+        document.querySelectorAll('.rally-stroke-btn').forEach(btn => {
+            btn.addEventListener('click', function() {
+                const ts = parseFloat(btn.getAttribute('data-timestamp'));
+                const vid = document.getElementById('analyzedVideo');
+                if (vid && !Number.isNaN(ts)) {
+                    vid.pause();
+                    vid.currentTime = Math.max(0, ts);
+                    vid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            });
+        });
 
         if (canvas) {
             canvas.addEventListener('click', function(ev) {

@@ -10,6 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.7.0] - 2026-12-24
+
+### Added
+- **2-player tracking (`MultiPlayerTracker` in `badminton_pose_estimator.py`):** Tracks up to 2 court players in `game_analysis` mode using IoU + centroid matching, assigning `near` / `far` roles and reusing the existing `RFDETRPersonDetector.detect_persons()` call (zero extra detector overhead).
+- **Multi-stroke rally segmentation (`shuttle_trajectory_service.py`):** Added `classify_rally_stroke()` (`smash`, `drop`, `clear`, `lift`, `drive`, `net`) and `detect_rally_strokes()` to detect all velocity-reversal / acceleration peaks in a rally, assign player roles, and project landing points onto the calibrated BWF court.
+- **RallyLens timeline & landing heatmap (`analysis_detail.html`):** Added Rally KPI badges, clickable **Rally Stroke Timeline** pills that seek the `<video>` player to each impact, safe `rally-analysis-json` embedding, near/far player court dots, and color-coded landing-zone heatmap circles on `#bwfCourtSvg`.
+- **Tests:** Added `RallyLensMultiStrokeTests` in `test_upgrades.py`.
+
+---
+
 ## [2.6.0] - 2026-12-24
 
 ### Added
@@ -295,7 +305,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.7.0...HEAD
+[2.7.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.2...v2.6.0
 [2.5.2]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.1...v2.5.2
 [2.5.1]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.0...v2.5.1

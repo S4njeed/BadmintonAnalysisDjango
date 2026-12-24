@@ -20,6 +20,7 @@ from .shuttle_trajectory_service import (
     ShuttleKalmanFilter,
     compute_launch_metrics,
     detect_hit_frame,
+    detect_rally_strokes,
     filter_and_smooth_trajectory,
 )
 from .tracknet_service import TrackNetV6Tracker
@@ -256,6 +257,108 @@ def draw_info_overlay(
         print(f"Text overlay error: {str(e)}")
 
 
+class MultiPlayerTracker:
+    """Lightweight 2-player IoU + centroid tracker assigning 'near' and 'far' court roles."""
+
+    def __init__(self, max_players: int = 2, max_age_frames: int = 60):
+        self.max_players = int(max_players)
+        self.max_age_frames = int(max_age_frames)
+        self.tracks: List[Dict[str, Any]] = []
+        self._next_id = 0
+
+    @staticmethod
+    def _iou(a: np.ndarray, b: np.ndarray) -> float:
+        x1 = max(float(a[0]), float(b[0]))
+        y1 = max(float(a[1]), float(b[1]))
+        x2 = min(float(a[2]), float(b[2]))
+        y2 = min(float(a[3]), float(b[3]))
+        inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        aa = max(0.0, float(a[2] - a[0])) * max(0.0, float(a[3] - a[1]))
+        ab = max(0.0, float(b[2] - b[0])) * max(0.0, float(b[3] - b[1]))
+        denom = aa + ab - inter
+        return inter / denom if denom > 0.0 else 0.0
+
+    def update(
+        self,
+        boxes: np.ndarray,
+        frame_idx: int,
+        timestamp: float,
+        court_world: Any = None,
+    ) -> List[Dict[str, Any]]:
+        """Update tracks from [N,4] person boxes and return active player dicts with 'near'/'far' roles."""
+        if boxes is None or len(boxes) == 0:
+            self.tracks = [t for t in self.tracks if (int(frame_idx) - t['last_frame']) <= self.max_age_frames]
+            return []
+
+        # Keep up to max_players largest/highest-box detections
+        arr = np.asarray(boxes, dtype=np.float32)
+        if arr.ndim == 2 and arr.shape[0] > self.max_players:
+            areas = np.maximum(0.0, arr[:, 2] - arr[:, 0]) * np.maximum(0.0, arr[:, 3] - arr[:, 1])
+            keep_idx = np.argsort(areas)[::-1][: self.max_players]
+            arr = arr[keep_idx]
+
+        # Match detections to existing tracks greedily by IoU / centroid proximity
+        matched_tracks = set()
+        assignments: Dict[int, Dict[str, Any]] = {}
+        for i, box in enumerate(arr):
+            cx, cy = 0.5 * float(box[0] + box[2]), 0.5 * float(box[1] + box[3])
+            best_t = None
+            best_score = 0.0
+            for tr in self.tracks:
+                if tr['id'] in matched_tracks:
+                    continue
+                iou = self._iou(box, tr['bbox'])
+                prev_cx = 0.5 * float(tr['bbox'][0] + tr['bbox'][2])
+                prev_cy = 0.5 * float(tr['bbox'][1] + tr['bbox'][3])
+                dist = math.hypot(cx - prev_cx, cy - prev_cy)
+                score = iou + max(0.0, 1.0 - dist / 260.0) * 0.5
+                if (iou >= 0.15 or dist <= 220.0) and score > best_score:
+                    best_score = score
+                    best_t = tr
+            if best_t is not None:
+                best_t['bbox'] = box.copy()
+                best_t['last_frame'] = int(frame_idx)
+                matched_tracks.add(best_t['id'])
+                assignments[i] = best_t
+            else:
+                new_tr = {'id': self._next_id, 'bbox': box.copy(), 'last_frame': int(frame_idx)}
+                self._next_id += 1
+                self.tracks.append(new_tr)
+                matched_tracks.add(new_tr['id'])
+                assignments[i] = new_tr
+
+        self.tracks = [t for t in self.tracks if (int(frame_idx) - t['last_frame']) <= self.max_age_frames]
+
+        # Assign 'near' to lower-Y (larger foot Y / closer to camera) player, 'far' to the other
+        ordered = sorted(
+            assignments.values(),
+            key=lambda tr: float(tr['bbox'][3]) * 1000.0 + float((tr['bbox'][2] - tr['bbox'][0]) * (tr['bbox'][3] - tr['bbox'][1])) * 0.001,
+            reverse=True,
+        )
+        players_out: List[Dict[str, Any]] = []
+        for idx, tr in enumerate(ordered[: self.max_players]):
+            role = 'near' if idx == 0 else 'far'
+            tr['role'] = role
+            box = tr['bbox']
+            entry: Dict[str, Any] = {
+                'track_id': int(tr['id']),
+                'role': role,
+                'bbox': [round(float(v), 1) for v in box[:4]],
+            }
+            if court_world is not None and hasattr(court_world, 'project_foot_to_court'):
+                fx = 0.5 * (float(box[0]) + float(box[2]))
+                fy = float(box[3])
+                try:
+                    xm, ym = court_world.project_foot_to_court(fx, fy)
+                    if math.isfinite(xm) and math.isfinite(ym):
+                        entry['x_m'] = round(float(xm), 2)
+                        entry['y_m'] = round(float(ym), 2)
+                except Exception:
+                    pass
+            players_out.append(entry)
+        return players_out
+
+
 class BadmintonVideoTracker:
     # Class constants for better memory efficiency
     KEYPOINTS = {
@@ -353,6 +456,11 @@ class BadmintonVideoTracker:
         self.court_world: Optional[CourtWorld3D] = None
         self.court_samples: List[Dict] = []
         self._baseline_foot_y_cam: Optional[float] = None
+
+        # Multi-player / multi-stroke rally tracking (used in game_analysis / RallyLens mode)
+        self._multi_player_tracker = MultiPlayerTracker(max_players=2)
+        self.multi_player_tracks: List[Dict[str, Any]] = []
+        self._rally_analysis: Optional[Dict[str, Any]] = None
 
         # Physics-based shuttle filtering & hit detection
         self.shuttle_kalman = ShuttleKalmanFilter()
@@ -719,11 +827,37 @@ class BadmintonVideoTracker:
                     )
 
             # Run Apache-2.0 RF-DETR Nano person detector and feed primary box into InstantHMR v1.1
-            target_box = self.person_detector.detect_primary_person(
-                frame,
-                prev_center=self._last_det_box_center,
-                conf=self.conf_threshold,
-            )
+            if self.target_shot_type == 'game_analysis' and hasattr(self.person_detector, 'detect_persons'):
+                all_boxes, all_confs = self.person_detector.detect_persons(frame, conf=self.conf_threshold)
+                players_frame = self._multi_player_tracker.update(
+                    all_boxes, self._current_frame_idx, timestamp, court_world=self.court_world
+                )
+                if players_frame:
+                    self.multi_player_tracks.append({
+                        'frame_idx': int(self._current_frame_idx),
+                        'timestamp': round(float(timestamp), 3),
+                        'players': players_frame,
+                    })
+                target_box = None
+                if all_boxes is not None and len(all_boxes) > 0:
+                    if self._last_det_box_center is not None:
+                        px, py = self._last_det_box_center
+                        cxs = 0.5 * (all_boxes[:, 0] + all_boxes[:, 2])
+                        cys = 0.5 * (all_boxes[:, 1] + all_boxes[:, 3])
+                        dists = np.hypot(cxs - px, cys - py)
+                        best_i = int(np.argmin(dists))
+                        if dists[best_i] <= 0.45 * max(1, fw):
+                            target_box = np.asarray(all_boxes[best_i], dtype=np.float32)
+                    if target_box is None:
+                        areas = np.maximum(0.0, all_boxes[:, 2] - all_boxes[:, 0]) * np.maximum(0.0, all_boxes[:, 3] - all_boxes[:, 1])
+                        scores = areas * (0.5 + 0.5 * np.asarray(all_confs, dtype=np.float32))
+                        target_box = np.asarray(all_boxes[int(np.argmax(scores))], dtype=np.float32)
+            else:
+                target_box = self.person_detector.detect_primary_person(
+                    frame,
+                    prev_center=self._last_det_box_center,
+                    conf=self.conf_threshold,
+                )
             if target_box is None or not hmr_active:
                 self._hmr_tracked_box = None
                 return (frame if skip_overlay else frame.copy()), None
@@ -1409,6 +1543,33 @@ class BadmintonVideoTracker:
             pixels_per_meter=ppm,
             speed_source=speed_source,
         )
+
+        # Multi-stroke & 2-player rally segmentation for Game / Match Analysis (RallyLens)
+        if self.target_shot_type == 'game_analysis':
+            rally_data = detect_rally_strokes(
+                smoothed,
+                player_tracks=self.multi_player_tracks,
+                court_world=self.court_world,
+                fps=eff_fps,
+            )
+            roles_seen = set()
+            pos_by_role: Dict[str, List[Dict[str, float]]] = {'near': [], 'far': []}
+            for rec in self.multi_player_tracks:
+                for p in rec.get('players') or []:
+                    role = p.get('role')
+                    if role in ('near', 'far'):
+                        roles_seen.add(role)
+                        if isinstance(p.get('x_m'), (int, float)) and isinstance(p.get('y_m'), (int, float)):
+                            pos_by_role[role].append({'x_m': float(p['x_m']), 'y_m': float(p['y_m'])})
+            # Cap SVG position samples to 60 per player for compact JSON payloads
+            for role in ('near', 'far'):
+                pts_r = pos_by_role[role]
+                if len(pts_r) > 60:
+                    step = max(1, len(pts_r) // 60)
+                    pos_by_role[role] = pts_r[::step][:60]
+            rally_data['players_detected'] = len(roles_seen)
+            rally_data['player_positions_by_role'] = pos_by_role
+            self._rally_analysis = rally_data
         if not self.frame_records:
             return
 
@@ -1735,6 +1896,8 @@ class BadmintonVideoTracker:
                     'homography': court_world_3d['homography'],
                     'points': self.court_world.image_points,
                 }
+            if self._rally_analysis is not None:
+                summary['rally_analysis'] = self._rally_analysis
             if self.overlay_telemetry_frames:
                 court_lines = []
                 if self.court_world is not None:

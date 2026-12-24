@@ -364,3 +364,213 @@ def compute_launch_metrics(
         "launch_speed_px_s": round(speed_px_s, 1),
         "speed_source": src,
     }
+
+
+def classify_rally_stroke(
+    attack_angle_deg: float,
+    post_speed_px_s: float,
+    shuttle_speed_kmh: Optional[float] = None,
+) -> str:
+    """Classify a segmented rally stroke from launch angle and speed."""
+    ang = float(attack_angle_deg)
+    spd = float(post_speed_px_s)
+    kmh = float(shuttle_speed_kmh) if isinstance(shuttle_speed_kmh, (int, float)) else None
+    if ang >= 14.0 and ((kmh is not None and kmh >= 135.0) or spd >= 550.0):
+        return "smash"
+    if ang >= 4.0:
+        return "drop"
+    if ang <= -18.0 and ((kmh is not None and kmh >= 110.0) or spd >= 450.0):
+        return "clear"
+    if ang <= -18.0:
+        return "lift"
+    if spd >= 420.0:
+        return "drive"
+    return "net"
+
+
+def _match_player_role_for_stroke(
+    sx: float,
+    sy: float,
+    frame_idx: int,
+    player_tracks: Optional[Sequence[Dict[str, Any]]],
+    max_frame_gap: int = 35,
+) -> str:
+    """Match a stroke impact coordinate to the closest tracked 'near'/'far' player box."""
+    if not player_tracks:
+        return "unknown"
+    best_role = "unknown"
+    best_score = float("inf")
+    for rec in player_tracks:
+        rf = int(rec.get("frame_idx", -999999))
+        f_gap = abs(rf - int(frame_idx))
+        if f_gap > max_frame_gap:
+            continue
+        players = rec.get("players") or []
+        for p in players:
+            box = p.get("bbox")
+            role = p.get("role") or "unknown"
+            if not box or len(box) < 4 or role not in ("near", "far"):
+                continue
+            cx = 0.5 * (float(box[0]) + float(box[2]))
+            cy = 0.5 * (float(box[1]) + float(box[3]))
+            dist = math.hypot(float(sx) - cx, float(sy) - cy) + f_gap * 2.0
+            if dist < best_score:
+                best_score = dist
+                best_role = role
+    return best_role
+
+
+def detect_rally_strokes(
+    smoothed_traj: Sequence[Dict[str, Any]],
+    player_tracks: Optional[Sequence[Dict[str, Any]]] = None,
+    court_world: Any = None,
+    fps: float = 30.0,
+    min_gap_sec: float = 0.28,
+) -> Dict[str, Any]:
+    """
+    Segment a multi-stroke rally from a smoothed shuttlecock trajectory.
+    Finds velocity-reversal / acceleration peaks, deduplicates within min_gap_sec,
+    classifies each stroke, matches near/far player role, and estimates landing points.
+    """
+    empty: Dict[str, Any] = {
+        "stroke_count": 0,
+        "rally_duration_s": 0.0,
+        "stroke_type_counts": {},
+        "strokes": [],
+        "landing_points": [],
+    }
+    if len(smoothed_traj) < 4:
+        return empty
+
+    eff_fps = max(1.0, float(fps))
+    window_sec = 0.14
+    candidates: List[Dict[str, Any]] = []
+
+    for idx in range(1, len(smoothed_traj) - 1):
+        cand = smoothed_traj[idx]
+        t_c = float(cand["timestamp"])
+        in_pts = [p for p in smoothed_traj[:idx] if 0.0 < (t_c - float(p["timestamp"])) <= window_sec]
+        out_pts = [p for p in smoothed_traj[idx + 1 :] if 0.0 < (float(p["timestamp"]) - t_c) <= window_sec]
+        if not in_pts or not out_pts:
+            continue
+
+        dt_in = max(1e-3, t_c - float(in_pts[0]["timestamp"]))
+        v_in = np.array([
+            float(cand["x"]) - float(in_pts[0]["x"]),
+            float(cand["y"]) - float(in_pts[0]["y"]),
+        ]) / dt_in
+
+        dt_out = max(1e-3, float(out_pts[-1]["timestamp"]) - t_c)
+        v_out = np.array([
+            float(out_pts[-1]["x"]) - float(cand["x"]),
+            float(out_pts[-1]["y"]) - float(cand["y"]),
+        ]) / dt_out
+
+        in_speed = float(np.linalg.norm(v_in))
+        out_speed = float(np.linalg.norm(v_out))
+        if in_speed < 25.0 and out_speed < 100.0:
+            continue
+
+        cos_dir = float(np.clip(np.dot(v_in, v_out) / max(1e-6, in_speed * out_speed), -1.0, 1.0))
+        dir_change_deg = float(np.degrees(np.arccos(cos_dir)))
+        speed_ratio = out_speed / max(in_speed, 25.0)
+        if dir_change_deg < 28.0 and speed_ratio < 1.75:
+            continue
+
+        score = (dir_change_deg / 180.0) * 0.70 + min(2.0, max(0.0, speed_ratio - 1.0)) * 0.30
+        attack_angle_deg = math.degrees(math.atan2(float(v_out[1]), max(1e-3, abs(float(v_out[0])))))
+        candidates.append({
+            "traj_idx": idx,
+            "frame_idx": int(cand["frame_idx"]),
+            "timestamp": round(t_c, 3),
+            "x": round(float(cand["x"]), 1),
+            "y": round(float(cand["y"]), 1),
+            "direction_change_deg": round(dir_change_deg, 1),
+            "post_speed_px_s": round(out_speed, 1),
+            "attack_angle_deg": round(attack_angle_deg, 1),
+            "score": float(score),
+        })
+
+    if not candidates:
+        return empty
+
+    # Greedy NMS by min_gap_sec keeping highest-score peaks
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+    kept: List[Dict[str, Any]] = []
+    for c in candidates:
+        if all(abs(c["timestamp"] - k["timestamp"]) >= float(min_gap_sec) for k in kept):
+            kept.append(c)
+    kept.sort(key=lambda c: (c["timestamp"], c["frame_idx"]))
+
+    strokes: List[Dict[str, Any]] = []
+    type_counts: Dict[str, int] = {}
+    landing_points: List[Dict[str, Any]] = []
+
+    for i, item in enumerate(kept, start=1):
+        kmh: Optional[float] = None
+        if court_world is not None and hasattr(court_world, "estimate_pixels_per_meter"):
+            try:
+                ppm = court_world.estimate_pixels_per_meter(item["x"], item["y"])
+                if isinstance(ppm, (int, float)) and math.isfinite(ppm) and ppm > 10.0:
+                    raw_kmh = (item["post_speed_px_s"] / float(ppm)) * 3.6
+                    if raw_kmh >= 25.0:
+                        kmh = round(min(480.0, raw_kmh), 1)
+            except Exception:
+                kmh = None
+
+        s_type = classify_rally_stroke(item["attack_angle_deg"], item["post_speed_px_s"], kmh)
+        type_counts[s_type] = type_counts.get(s_type, 0) + 1
+        role = _match_player_role_for_stroke(
+            item["x"],
+            item["y"],
+            item["frame_idx"],
+            player_tracks,
+            max_frame_gap=max(12, int(round(0.9 * eff_fps))),
+        )
+
+        landing_pt: Optional[Dict[str, float]] = None
+        if court_world is not None and hasattr(court_world, "project_foot_to_court"):
+            if i < len(kept):
+                lx, ly = kept[i]["x"], kept[i]["y"]
+            else:
+                lx, ly = float(smoothed_traj[-1]["x"]), float(smoothed_traj[-1]["y"])
+            try:
+                xm, ym = court_world.project_foot_to_court(lx, ly)
+                if math.isfinite(xm) and math.isfinite(ym):
+                    landing_pt = {"x_m": round(float(xm), 2), "y_m": round(float(ym), 2)}
+                    landing_points.append({
+                        "stroke_index": i,
+                        "stroke_type": s_type,
+                        "player_role": role,
+                        "x_m": landing_pt["x_m"],
+                        "y_m": landing_pt["y_m"],
+                    })
+            except Exception:
+                landing_pt = None
+
+        strokes.append({
+            "stroke_index": i,
+            "frame_idx": item["frame_idx"],
+            "timestamp": item["timestamp"],
+            "x": item["x"],
+            "y": item["y"],
+            "direction_change_deg": item["direction_change_deg"],
+            "post_speed_px_s": item["post_speed_px_s"],
+            "attack_angle_deg": item["attack_angle_deg"],
+            "shuttle_speed_kmh": kmh,
+            "stroke_type": s_type,
+            "player_role": role,
+            "landing_point": landing_pt,
+        })
+
+    rally_dur = round(
+        max(0.0, float(smoothed_traj[-1]["timestamp"]) - float(smoothed_traj[0]["timestamp"])),
+        2,
+    )
+    return {
+        "stroke_count": len(strokes),
+        "rally_duration_s": rally_dur,
+        "stroke_type_counts": type_counts,
+        "strokes": strokes,
+        "landing_points": landing_points,
+    }

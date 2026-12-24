@@ -1336,3 +1336,109 @@ class AdminUiAndReportToolsTests(TestCase):
         finally:
             running_analyses.pop(str(obj.id), None)
             running_analyses.pop(obj.id, None)
+
+
+class RallyLensMultiStrokeTests(TestCase):
+    def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
+
+    def test_multi_player_tracker_assigns_near_and_far_roles(self):
+        from analyzer.services.badminton_pose_estimator import MultiPlayerTracker
+
+        mpt = MultiPlayerTracker(max_players=2)
+        # Near player is lower Y (larger y2) & bigger box; far player is upper Y & smaller box
+        boxes_f1 = np.array([
+            [500, 120, 560, 260],  # far
+            [300, 360, 440, 680],  # near
+        ], dtype=np.float32)
+        p1 = mpt.update(boxes_f1, frame_idx=1, timestamp=0.033)
+        self.assertEqual(len(p1), 2)
+        roles1 = {p["role"]: p["track_id"] for p in p1}
+        self.assertIn("near", roles1)
+        self.assertIn("far", roles1)
+
+        # Slightly shifted boxes retain same track IDs & roles
+        boxes_f2 = np.array([
+            [508, 122, 568, 262],
+            [312, 365, 452, 685],
+        ], dtype=np.float32)
+        p2 = mpt.update(boxes_f2, frame_idx=2, timestamp=0.066)
+        roles2 = {p["role"]: p["track_id"] for p in p2}
+        self.assertEqual(roles1, roles2)
+
+    def test_detect_rally_strokes_segments_three_stroke_rally(self):
+        from analyzer.services.shuttle_trajectory_service import classify_rally_stroke, detect_rally_strokes
+
+        self.assertEqual(classify_rally_stroke(25.0, 900.0, 180.0), "smash")
+        self.assertEqual(classify_rally_stroke(-35.0, 700.0, 140.0), "clear")
+        self.assertEqual(classify_rally_stroke(10.0, 250.0, None), "drop")
+        self.assertEqual(classify_rally_stroke(0.0, 500.0, None), "drive")
+        self.assertEqual(classify_rally_stroke(-25.0, 250.0, None), "lift")
+        self.assertEqual(classify_rally_stroke(0.0, 180.0, None), "net")
+
+        # Build synthetic 3-impact rally at t=0.20s (clear up-right), t=0.70s (smash down-left), t=1.20s (drop down-right)
+        traj = []
+        pts = [
+            (0.00, 100, 400), (0.10, 120, 430), (0.20, 140, 460),   # incoming to near player
+            (0.30, 220, 320), (0.40, 320, 210), (0.50, 420, 140),   # clear upward-right
+            (0.60, 500, 110), (0.70, 560, 100),                     # arrives at far player
+            (0.80, 460, 220), (0.90, 350, 340), (1.00, 250, 430),   # smash downward-left
+            (1.10, 210, 460), (1.20, 190, 470),                     # arrives near player
+            (1.30, 240, 490), (1.40, 290, 510), (1.50, 330, 530),   # drop soft downward-right
+        ]
+        for idx, (ts, x, y) in enumerate(pts):
+            traj.append({"frame_idx": idx * 3, "timestamp": ts, "x": float(x), "y": float(y), "vx": 0.0, "vy": 0.0, "speed_px_s": 500.0})
+
+        player_tracks = [
+            {"frame_idx": 6, "players": [{"role": "near", "bbox": [100, 380, 200, 560]}]},
+            {"frame_idx": 21, "players": [{"role": "far", "bbox": [520, 80, 600, 240]}]},
+            {"frame_idx": 36, "players": [{"role": "near", "bbox": [150, 400, 250, 580]}]},
+        ]
+        cw = CourtWorld3D([[200, 100], [600, 100], [720, 600], [80, 600]], (720, 960), court_region="full")
+        rally = detect_rally_strokes(traj, player_tracks=player_tracks, court_world=cw, fps=30.0, min_gap_sec=0.28)
+        self.assertGreaterEqual(rally["stroke_count"], 2)
+        self.assertEqual(len(rally["strokes"]), rally["stroke_count"])
+        self.assertTrue(len(rally["landing_points"]) >= 2)
+        roles = {s["player_role"] for s in rally["strokes"]}
+        self.assertTrue("near" in roles or "far" in roles)
+
+    def test_analysis_detail_renders_rally_timeline_and_json_script(self):
+        from django.contrib.auth.models import User
+
+        user = User.objects.create_user(username="rally_u", password="StrongTestPassword!99")
+        self.client.force_login(user)
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("r.mp4", mp4, content_type="video/mp4"),
+            output_video=SimpleUploadedFile("ro.mp4", mp4, content_type="video/mp4"),
+            shot_type="game_analysis",
+            is_analyzed=True,
+            analysis_summary={
+                "status": "complete",
+                "shot_type": "game_analysis",
+                "rally_analysis": {
+                    "stroke_count": 2,
+                    "rally_duration_s": 1.85,
+                    "players_detected": 2,
+                    "stroke_type_counts": {"clear": 1, "smash": 1},
+                    "strokes": [
+                        {"stroke_index": 1, "timestamp": 0.42, "stroke_type": "clear", "player_role": "near"},
+                        {"stroke_index": 2, "timestamp": 1.25, "stroke_type": "smash", "player_role": "far"},
+                    ],
+                    "landing_points": [{"stroke_index": 1, "stroke_type": "clear", "x_m": 3.1, "y_m": 1.5}],
+                    "player_positions_by_role": {"near": [{"x_m": 3.0, "y_m": 10.2}], "far": [{"x_m": 2.9, "y_m": 2.1}]},
+                },
+            },
+        )
+        res = self.client.get(reverse("analyzer:analysis_detail", args=[obj.id]))
+        self.assertEqual(res.status_code, 200)
+        self.assertIn(b"Rally Stroke Timeline", res.content)
+        self.assertIn(b"rally-analysis-json", res.content)
+        self.assertIn(b"Strokes: 2", res.content)
