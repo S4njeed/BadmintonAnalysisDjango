@@ -1,50 +1,142 @@
 """
 URL configuration for badminton project.
-
-The `urlpatterns` list routes URLs to views. For more information please see:
-    https://docs.djangoproject.com/en/5.1/topics/http/urls/
-Examples:
-Function views
-    1. Add an import:  from my_app import views
-    2. Add a URL to urlpatterns:  path('', views.home, name='home')
-Class-based views
-    1. Add an import:  from other_app.views import Home
-    2. Add a URL to urlpatterns:  path('', Home.as_view(), name='home')
-Including another URLconf
-    1. Import the include() function: from django.urls import include, path
-    2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 
-"""
-URL configuration for badminton project.
+import mimetypes
+import os
+import re
 
-The `urlpatterns` list routes URLs to views. For more information please see:
-    https://docs.djangoproject.com/en/5.1/topics/http/urls/
-Examples:
-Function views
-    1. Add an import:  from my_app import views
-    2. Add a URL to urlpatterns:  path('', views.home, name='home')
-Class-based views
-    1. Add an import:  from other_app.views import Home
-    2. Add a URL to urlpatterns:  path('', Home.as_view(), name='home')
-Including another URLconf
-    1. Import the include() function: from django.urls import include, path
-    2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
-"""
-
-from django.contrib import admin
-from django.urls import path, include
 from django.conf import settings
-from django.conf.urls.static import static
-from analyzer import views as analyzer_views # Import analyzer views
+from django.contrib import admin
+from django.contrib.auth.views import LoginView
+from django.core.cache import cache
+from django.core.exceptions import SuspiciousFileOperation
+from django.http import FileResponse, Http404, HttpResponse, StreamingHttpResponse
+from django.urls import include, path, re_path
+from django.utils._os import safe_join
+from analyzer import views as analyzer_views
+
+_RANGE_RE = re.compile(r'^bytes=(\d*)-(\d*)$')
+_ALLOWED_MEDIA_EXTENSIONS = {'.mp4', '.mov', '.avi', '.mkv', '.webm', '.jpg', '.jpeg', '.png', '.webp'}
+_MEDIA_SANDBOX_CSP = "default-src 'none'; media-src 'self'; img-src 'self'; sandbox"
+
+
+class RateLimitedLoginView(LoginView):
+    """LoginView with per-IP brute-force POST throttling (10 attempts per 5 minutes)."""
+
+    def post(self, request, *args, **kwargs):
+        ip = request.META.get('REMOTE_ADDR', 'unknown')
+        key = f'rl:login:{ip}'
+        count = cache.get(key, 0)
+        if count >= 10:
+            return HttpResponse('Too many login attempts. Please try again later.', status=429)
+        cache.set(key, count + 1, timeout=300)
+        return super().post(request, *args, **kwargs)
+
+
+def _file_chunk_iterator(file_path: str, offset: int, length: int, chunk_size: int = 65536):
+    with open(file_path, 'rb') as f:
+        f.seek(offset)
+        remaining = length
+        while remaining > 0:
+            data = f.read(min(chunk_size, remaining))
+            if not data:
+                break
+            remaining -= len(data)
+            yield data
+
+
+def serve_media_range(request, path):
+    """Serve media files in development with full HTTP Range (206) support for video scrubbing."""
+    if not settings.DEBUG:
+        raise Http404("Media serving is disabled when DEBUG is False.")
+
+    try:
+        full_path = safe_join(settings.MEDIA_ROOT, path)
+    except (ValueError, SuspiciousFileOperation):
+        raise Http404("Invalid media path.")
+
+    norm_rel = path.replace('\\', '/').lstrip('/').lower()
+    if norm_rel == 'models' or norm_rel.startswith('models/'):
+        raise Http404("Media file not found.")
+
+    ext = os.path.splitext(full_path)[1].lower()
+    if ext not in _ALLOWED_MEDIA_EXTENSIONS:
+        raise Http404("Media file not found.")
+
+    if not os.path.isfile(full_path):
+        raise Http404("Media file not found.")
+
+    content_type, _ = mimetypes.guess_type(full_path)
+    content_type = content_type or 'application/octet-stream'
+    file_size = os.path.getsize(full_path)
+    range_header = request.META.get('HTTP_RANGE', '').strip()
+
+    if range_header:
+        match = _RANGE_RE.match(range_header)
+        if not match:
+            resp = HttpResponse(status=416)
+            resp['Content-Range'] = f'bytes */{file_size}'
+            return resp
+
+        start_str, end_str = match.groups()
+        if not start_str and not end_str:
+            resp = HttpResponse(status=416)
+            resp['Content-Range'] = f'bytes */{file_size}'
+            return resp
+
+        if start_str == '':
+            # Suffix range: bytes=-N
+            suffix_len = int(end_str)
+            if suffix_len <= 0 or file_size == 0:
+                resp = HttpResponse(status=416)
+                resp['Content-Range'] = f'bytes */{file_size}'
+                return resp
+            first_byte = max(0, file_size - suffix_len)
+            last_byte = file_size - 1
+        else:
+            first_byte = int(start_str)
+            last_byte = int(end_str) if end_str else file_size - 1
+            last_byte = min(last_byte, file_size - 1)
+
+        if first_byte >= file_size or first_byte > last_byte:
+            resp = HttpResponse(status=416)
+            resp['Content-Range'] = f'bytes */{file_size}'
+            return resp
+
+        length = last_byte - first_byte + 1
+        resp = StreamingHttpResponse(
+            _file_chunk_iterator(full_path, first_byte, length),
+            status=206,
+            content_type=content_type,
+        )
+        resp['Accept-Ranges'] = 'bytes'
+        resp['Content-Range'] = f'bytes {first_byte}-{last_byte}/{file_size}'
+        resp['Content-Length'] = str(length)
+        resp['X-Content-Type-Options'] = 'nosniff'
+        resp['Cross-Origin-Resource-Policy'] = 'same-origin'
+        resp['Content-Security-Policy'] = _MEDIA_SANDBOX_CSP
+        return resp
+
+    resp = FileResponse(open(full_path, 'rb'), content_type=content_type)
+    resp['Accept-Ranges'] = 'bytes'
+    resp['Content-Length'] = str(file_size)
+    resp['X-Content-Type-Options'] = 'nosniff'
+    resp['Cross-Origin-Resource-Policy'] = 'same-origin'
+    resp['Content-Security-Policy'] = _MEDIA_SANDBOX_CSP
+    return resp
+
 
 urlpatterns = [
     path("admin/", admin.site.urls),
-    path("accounts/signup/", analyzer_views.signup, name="signup"), # Add signup URL here
-    path("accounts/", include("django.contrib.auth.urls")), # Django auth urls (login, logout, etc.)
-    path("", include("analyzer.urls")),  # Include our analyzer app URLs
+    path("accounts/login/", RateLimitedLoginView.as_view(), name="login"),
+    path("accounts/signup/", analyzer_views.signup, name="signup"),
+    path("accounts/", include("django.contrib.auth.urls")),
+    path("", include("analyzer.urls")),
 ]
 
-# Serve media files in development
-if settings.DEBUG:
-    urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
+# Serve media files with Range support in development (gated by settings.DEBUG inside view)
+media_prefix = settings.MEDIA_URL.lstrip('/')
+urlpatterns += [
+    re_path(rf'^{re.escape(media_prefix)}(?P<path>.*)$', serve_media_range),
+]

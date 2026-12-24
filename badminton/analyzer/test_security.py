@@ -1,0 +1,185 @@
+"""Comprehensive security regression tests covering auth, IDOR, CSRF, uploads, headers, media, and LLM auth."""
+
+import json
+import os
+import tempfile
+from unittest import mock
+
+from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.http import FileResponse
+from django.template.loader import get_template
+from django.test import Client, TestCase, override_settings
+from django.urls import reverse
+
+from analyzer.forms import VideoUploadForm
+from analyzer.models import VideoAnalysis
+from analyzer.services.ollama_feedback_service import (
+    _call_llama_server,
+    build_llama_server_command,
+)
+
+
+class SecurityHardeningTests(TestCase):
+    def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+        self.alice = User.objects.create_user(username="alice", password="StrongTestPassword!1")
+        self.bob = User.objects.create_user(username="bob", password="StrongTestPassword!2")
+        self.valid_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64
+        self.analysis = VideoAnalysis.objects.create(
+            user=self.alice,
+            input_video=SimpleUploadedFile("alice.mp4", self.valid_mp4, content_type="video/mp4"),
+            output_video=SimpleUploadedFile("alice_out.mp4", self.valid_mp4, content_type="video/mp4"),
+            shot_type="smash",
+            is_analyzed=True,
+            analysis_summary={"status": "complete", "shot_type": "smash"},
+        )
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
+
+    def test_protected_endpoints_require_login(self):
+        aid = self.analysis.id
+        protected = [
+            ("GET", reverse("analyzer:analysis_detail", args=[aid])),
+            ("POST", reverse("analyzer:start_analysis", args=[aid])),
+            ("GET", reverse("analyzer:analysis_progress", args=[aid])),
+            ("POST", reverse("analyzer:stop_analysis", args=[aid])),
+            ("GET", reverse("analyzer:download_analysis", args=[aid])),
+            ("GET", reverse("analyzer:detect_court", args=[aid])),
+            ("GET", reverse("analyzer:analysis_first_frame", args=[aid])),
+            ("POST", reverse("analyzer:save_court_calibration", args=[aid])),
+        ]
+        for method, url in protected:
+            resp = self.client.get(url) if method == "GET" else self.client.post(url)
+            self.assertEqual(resp.status_code, 302, f"{method} {url} should redirect unauthenticated users")
+            self.assertIn("/accounts/login/", resp["Location"])
+
+    def test_idor_blocked_for_other_user(self):
+        self.client.force_login(self.bob)
+        aid = self.analysis.id
+        urls = [
+            ("GET", reverse("analyzer:analysis_detail", args=[aid])),
+            ("POST", reverse("analyzer:start_analysis", args=[aid])),
+            ("GET", reverse("analyzer:analysis_progress", args=[aid])),
+            ("POST", reverse("analyzer:stop_analysis", args=[aid])),
+            ("GET", reverse("analyzer:download_analysis", args=[aid])),
+            ("GET", reverse("analyzer:detect_court", args=[aid])),
+            ("GET", reverse("analyzer:analysis_first_frame", args=[aid])),
+            ("POST", reverse("analyzer:save_court_calibration", args=[aid])),
+        ]
+        for method, url in urls:
+            resp = self.client.get(url) if method == "GET" else self.client.post(url, data="{}", content_type="application/json")
+            self.assertEqual(resp.status_code, 404, f"Bob should get 404 on {method} {url}")
+
+    def test_home_does_not_leak_other_users_analyses(self):
+        res_anon = self.client.get(reverse("analyzer:home"))
+        self.assertEqual(res_anon.status_code, 200)
+        self.assertEqual(len(res_anon.context["recent_analyses"]), 0)
+
+        self.client.force_login(self.bob)
+        res_bob = self.client.get(reverse("analyzer:home"))
+        self.assertEqual(len(res_bob.context["recent_analyses"]), 0)
+
+        self.client.force_login(self.alice)
+        res_alice = self.client.get(reverse("analyzer:home"))
+        self.assertEqual(len(res_alice.context["recent_analyses"]), 1)
+
+    def test_csrf_enforced_on_state_changing_endpoints(self):
+        csrf_client = Client(enforce_csrf_checks=True)
+        csrf_client.force_login(self.alice)
+        aid = self.analysis.id
+        for url in [
+            reverse("analyzer:start_analysis", args=[aid]),
+            reverse("analyzer:stop_analysis", args=[aid]),
+            reverse("analyzer:save_court_calibration", args=[aid]),
+        ]:
+            resp = csrf_client.post(url, data=json.dumps({}), content_type="application/json")
+            self.assertEqual(resp.status_code, 403, f"Expected CSRF 403 on {url}")
+
+    def test_upload_validation_blocks_xss_and_fake_videos(self):
+        html_file = SimpleUploadedFile("evil.html", b"<script>alert(1)</script>", content_type="text/html")
+        form_html = VideoUploadForm(data={"shot_type": "smash", "process_interval": 2}, files={"input_video": html_file})
+        self.assertFalse(form_html.is_valid())
+
+        svg_file = SimpleUploadedFile("evil.svg", b"<svg onload=alert(1)></svg>", content_type="image/svg+xml")
+        form_svg = VideoUploadForm(data={"shot_type": "smash", "process_interval": 2}, files={"input_video": svg_file})
+        self.assertFalse(form_svg.is_valid())
+
+        fake_mp4 = SimpleUploadedFile("playlist.mp4", b"#EXTM3U\nhttp://169.254.169.254/latest", content_type="video/mp4")
+        form_fake = VideoUploadForm(data={"shot_type": "smash", "process_interval": 2}, files={"input_video": fake_mp4})
+        self.assertFalse(form_fake.is_valid())
+
+        with override_settings(MAX_UPLOAD_SIZE=32):
+            big_mp4 = SimpleUploadedFile("big.mp4", self.valid_mp4, content_type="video/mp4")
+            form_big = VideoUploadForm(data={"shot_type": "smash", "process_interval": 2}, files={"input_video": big_mp4})
+            self.assertFalse(form_big.is_valid())
+
+        good_mp4 = SimpleUploadedFile("good.mp4", self.valid_mp4, content_type="video/mp4")
+        form_good = VideoUploadForm(data={"shot_type": "smash", "process_interval": 2}, files={"input_video": good_mp4})
+        self.assertTrue(form_good.is_valid(), form_good.errors)
+
+    def test_media_serving_blocks_html_svg_models_and_sets_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "models"))
+            with open(os.path.join(tmp, "xss.html"), "wb") as f:
+                f.write(b"<script>alert(1)</script>")
+            with open(os.path.join(tmp, "vec.svg"), "wb") as f:
+                f.write(b"<svg/>")
+            with open(os.path.join(tmp, "models", "secret.pt"), "wb") as f:
+                f.write(b"weights")
+            with open(os.path.join(tmp, "models", "clip.mp4"), "wb") as f:
+                f.write(self.valid_mp4)
+            with open(os.path.join(tmp, "safe.mp4"), "wb") as f:
+                f.write(self.valid_mp4)
+
+            with override_settings(DEBUG=True, MEDIA_ROOT=tmp, MEDIA_URL="/media/"):
+                for blocked in ("/media/xss.html", "/media/vec.svg", "/media/models/secret.pt", "/media/models/clip.mp4"):
+                    self.assertEqual(self.client.get(blocked).status_code, 404, f"{blocked} should return 404")
+
+                ok_resp = self.client.get("/media/safe.mp4")
+                self.assertEqual(ok_resp.status_code, 200)
+                self.assertEqual(ok_resp["X-Content-Type-Options"], "nosniff")
+                self.assertIn("sandbox", ok_resp["Content-Security-Policy"])
+                ok_resp.close()
+
+    def test_download_streams_file_response(self):
+        self.client.force_login(self.alice)
+        resp = self.client.get(reverse("analyzer:download_analysis", args=[self.analysis.id]))
+        self.assertIsInstance(resp, FileResponse)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["X-Content-Type-Options"], "nosniff")
+        resp.close()
+
+    def test_security_headers_and_template_hardening(self):
+        resp = self.client.get(reverse("analyzer:home"))
+        self.assertIn("Content-Security-Policy", resp)
+        self.assertIn("Permissions-Policy", resp)
+        self.assertEqual(resp["X-Frame-Options"], "DENY")
+
+        detail_src = get_template("analyzer/analysis_detail.html").template.source
+        signup_src = get_template("registration/signup.html").template.source
+        self.assertNotIn("|safe", detail_src)
+        self.assertNotIn("|safe", signup_src)
+        self.assertNotIn(".html(", detail_src)
+        self.assertIn("X-CSRFToken", detail_src)
+        self.assertIn("court-world-json", detail_src)
+
+    @mock.patch("analyzer.services.ollama_feedback_service.requests.post")
+    def test_llama_server_sends_bearer_api_key(self, mock_post):
+        mock_resp = mock.Mock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        mock_resp.raise_for_status.return_value = None
+        mock_post.return_value = mock_resp
+
+        with mock.patch.dict(os.environ, {"LLAMA_API_KEY": "test-secret-key"}):
+            _call_llama_server("{}")
+        self.assertEqual(mock_post.call_args[1]["headers"]["Authorization"], "Bearer test-secret-key")
+
+        cmd = build_llama_server_command("model.gguf", api_key="test-secret-key")
+        self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
+        self.assertEqual(cmd[cmd.index("--api-key") + 1], "test-secret-key")

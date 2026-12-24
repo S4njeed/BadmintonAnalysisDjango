@@ -17,10 +17,12 @@ urlpatterns = [
     path('start-analysis/<int:analysis_id>/', views.start_analysis, name='start_analysis'),
     path('analysis-progress/<int:analysis_id>/', views.analysis_progress, name='analysis_progress'),
     path('stop-analysis/<int:analysis_id>/', views.stop_analysis, name='stop_analysis'),
+    path('detect-court/<int:analysis_id>/', views.detect_court, name='detect_court'),
+    path('first-frame/<int:analysis_id>/', views.analysis_first_frame, name='analysis_first_frame'),
+    path('save-calibration/<int:analysis_id>/', views.save_court_calibration, name='save_court_calibration'),
     
     # Download endpoints
     path('download/<int:analysis_id>/', views.download_analysis, name='download_analysis'),
-    path('download-images/<int:analysis_id>/', views.download_analysis_images, name='download_analysis_images'),
 
     # Action endpoints
     path('delete/<int:analysis_id>/', views.delete_analysis, name='delete_analysis'),

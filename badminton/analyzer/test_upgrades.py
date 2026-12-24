@@ -1,0 +1,670 @@
+"""Unit tests for InstantHMR 3D biomechanics, 3D court world, shuttle physics, and deterministic coaching tags."""
+
+import json
+import os
+import tempfile
+from unittest import mock
+
+import cv2
+import numpy as np
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import reverse
+
+from analyzer.forms import VideoUploadForm
+from analyzer.models import VideoAnalysis
+from analyzer.services.badminton_pose_estimator import BadmintonVideoTracker
+from analyzer.services.court_calibration_service import (
+    compute_homography_from_landmarks,
+    detect_net_in_frame,
+    detect_white_line_court,
+    extract_static_floor_frame,
+    order_corners,
+)
+from analyzer.services.court_world_3d_service import CourtWorld3D
+from analyzer.services.instanthmr_service import (
+    MHR70,
+    compute_3d_biomechanics,
+    mhr70_to_coco17,
+)
+from analyzer.services.ollama_feedback_service import (
+    build_biomechanical_diagnoses,
+    generate_feedback,
+)
+from analyzer.services.shuttle_trajectory_service import (
+    ShuttleKalmanFilter,
+    detect_hit_frame,
+    filter_and_smooth_trajectory,
+)
+
+
+class InstantHMRBiomechanicsTests(SimpleTestCase):
+    def test_mhr70_to_coco17_and_3d_angles(self):
+        j3 = np.zeros((70, 3), dtype=np.float32)
+        # Right shoulder at origin, hip directly below (+Y is down)
+        j3[MHR70["R_SHOULDER"]] = [0.2, 0.0, 0.0]
+        j3[MHR70["R_HIP"]] = [0.2, 0.5, 0.0]
+        j3[MHR70["L_SHOULDER"]] = [-0.2, 0.0, 0.0]
+        j3[MHR70["L_HIP"]] = [-0.2, 0.5, 0.0]
+        # 90 deg elbow bend: shoulder=(0.2,0,0), elbow=(0.5,0,0), wrist=(0.5,-0.3,0)
+        j3[MHR70["R_ELBOW"]] = [0.5, 0.0, 0.0]
+        j3[MHR70["R_WRIST"]] = [0.5, -0.3, 0.0]
+        j3[MHR70["NOSE"]] = [0.0, -0.15, 0.0]
+        # Wide knee-bent athletic stance
+        j3[MHR70["L_KNEE"]] = [-0.3, 0.85, 0.2]
+        j3[MHR70["L_ANKLE"]] = [-0.35, 1.25, 0.0]
+        j3[MHR70["R_KNEE"]] = [0.3, 0.85, 0.2]
+        j3[MHR70["R_ANKLE"]] = [0.35, 1.25, 0.0]
+        j3[MHR70["L_BIG_TOE"]] = [-0.35, 1.28, 0.15]
+        j3[MHR70["L_HEEL"]] = [-0.35, 1.25, -0.05]
+        j3[MHR70["R_BIG_TOE"]] = [0.35, 1.28, 0.15]
+        j3[MHR70["R_HEEL"]] = [0.35, 1.25, -0.05]
+
+        j2 = np.ones((70, 2), dtype=np.float32) * 100.0
+        j2[MHR70["R_WRIST"]] = [320.0, 140.0]
+
+        coco = mhr70_to_coco17(j2)
+        self.assertEqual(coco.shape, (17, 3))
+        self.assertEqual(tuple(coco[10, :2]), (320.0, 140.0))
+
+        bio = compute_3d_biomechanics(j3, j2)
+        self.assertAlmostEqual(bio["elbow_angle_3d"], 90.0, delta=0.5)
+        self.assertAlmostEqual(bio["shoulder_angle_3d"], 90.0, delta=0.5)
+        self.assertAlmostEqual(bio["stance_width_m"], 0.70, delta=0.02)
+        self.assertGreater(bio["contact_above_head_m"], 0.10)
+        self.assertGreater(bio["heel_lift_m"], 0.0)
+
+
+class CourtWorldAndWhiteLineTests(SimpleTestCase):
+    def test_detect_white_line_court_on_wood_floor_ignores_upper_wall(self):
+        frame = np.full((720, 1280, 3), (95, 145, 190), dtype=np.uint8)  # warm wood floor
+        frame[:350, :] = (160, 160, 160)  # realistic gray gym wall above floor
+        # Upper-wall fake white rectangles (basketball backboard / door) MUST be ignored
+        cv2.rectangle(frame, (820, 40), (1120, 220), (255, 255, 255), 5)
+        cv2.rectangle(frame, (40, 80), (200, 300), (255, 255, 255), 5)
+        # Actual court lines in floor band y >= 380
+        pts = np.array([[280, 380], [1000, 380], [1160, 680], [120, 680]], dtype=np.int32)
+        cv2.polylines(frame, [pts], isClosed=True, color=(250, 250, 250), thickness=6)
+        cv2.line(frame, (640, 380), (640, 680), (250, 250, 250), 5)
+        cv2.line(frame, (200, 530), (1080, 530), (250, 250, 250), 5)
+
+        res = detect_white_line_court(frame)
+        self.assertTrue(res["detected"])
+        self.assertEqual(res["method"], "white_lines")
+        self.assertEqual(len(res["corners"]), 4)
+        for _, cy in res["corners"]:
+            self.assertGreaterEqual(cy, 340.0)
+
+    def test_order_corners_no_duplicates_and_partial_court_extrapolation(self):
+        # Skewed trapezoid where naive sum/diff could repeat a vertex
+        skewed = np.array([[95.8, 966.7], [1638.0, 480.0], [2542.2, 1023.9], [420.0, 610.0]], dtype=np.float32)
+        ordered = order_corners(skewed)
+        unique_pts = {tuple(np.round(p, 1)) for p in ordered}
+        self.assertEqual(len(unique_pts), 4)
+
+        # Synthetic 3D perspective camera viewing left-rear corner -> net
+        w_img, h_img = 1920, 1080
+        f = 1800.0
+        K = np.array([[f, 0.0, w_img / 2.0], [0.0, f, h_img / 2.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        cam_world = np.array([[-1.5, -2.5, 2.5]], dtype=np.float64)  # side-rear camera at 2.5m height
+        target_look = np.array([2.5, 4.0, 0.0], dtype=np.float64)
+        z_cam = (target_look - cam_world[0]); z_cam /= np.linalg.norm(z_cam)
+        x_cam = np.cross(z_cam, np.array([0.0, 0.0, 1.0])); x_cam /= np.linalg.norm(x_cam)
+        y_cam = np.cross(z_cam, x_cam)
+        R = np.stack([x_cam, y_cam, z_cam], axis=0)
+        tvec = -R @ cam_world[0]
+        rvec, _ = cv2.Rodrigues(R)
+
+        def proj(xw, yw):
+            pt, _ = cv2.projectPoints(np.array([[xw, yw, 0.0]]), rvec, tvec, K, None)
+            return [float(pt[0, 0, 0]), float(pt[0, 0, 1])]
+
+        # Only click left-rear quadrant landmarks: far_left_back, net_post_left, far_center_T, far_center_back
+        clicks = [proj(0.0, 0.0), proj(0.0, 6.70), proj(3.05, 4.72), proj(3.05, 0.0)]
+        H = compute_homography_from_landmarks(clicks, court_region="left_rear_to_net")
+        self.assertIsNotNone(H)
+
+        # Reject duplicate vertices
+        self.assertIsNone(compute_homography_from_landmarks([clicks[0], clicks[1], clicks[2], clicks[0]], court_region="left_rear_to_net"))
+
+        # Verify extrapolated far-half point PAST the net (e.g. X=5.5m, Y=11.0m) projects accurately
+        world = CourtWorld3D(clicks, (h_img, w_img), court_region="left_rear_to_net")
+        self.assertEqual((world.width_m, world.length_m), (6.10, 13.40))
+        far_px = proj(5.50, 11.00)
+        xm, ym = world.project_foot_to_court(*far_px)
+        self.assertAlmostEqual(xm, 5.50, delta=0.15)
+        self.assertAlmostEqual(ym, 11.00, delta=0.15)
+        lines = world.get_extrapolated_court_lines_px()
+        self.assertTrue(any(ln["kind"] == "net" for ln in lines))
+
+    def test_court_world_projection_and_zones(self):
+        corners = [[280, 150], [1000, 150], [1140, 620], [140, 620]]
+        world = CourtWorld3D(corners, (720, 1280), court_region="full")
+        center_px = world.court_to_image(3.05, 10.0)
+        xm, ym = world.project_foot_to_court(*center_px)
+        self.assertAlmostEqual(xm, 3.05, delta=0.1)
+        self.assertAlmostEqual(ym, 10.0, delta=0.1)
+        self.assertIn("Center", world.classify_court_zone(xm, ym))
+
+        summary = world.summarize_court_movement(
+            [
+                {"timestamp": 0.1, "x_m": 3.0, "y_m": 9.5, "zone": "Midcourt Center (Near Side)"},
+                {"timestamp": 0.3, "x_m": 3.0, "y_m": 10.5, "zone": "Midcourt Center (Near Side)"},
+            ]
+        )
+        self.assertAlmostEqual(summary["footwork_travel_m"], 1.0, delta=0.05)
+
+    def test_prepare_shuttle_background_with_ndarray_frames_no_truthiness_error(self):
+        frame = np.full((720, 1280, 3), (95, 145, 190), dtype=np.uint8)
+        pts = np.array([[280, 380], [1000, 380], [1160, 680], [120, 680]], dtype=np.int32)
+        cv2.polylines(frame, [pts], isClosed=True, color=(250, 250, 250), thickness=6)
+        frames = [frame.copy() for _ in range(4)]
+
+        floor = extract_static_floor_frame(frames)
+        self.assertIsNotNone(floor)
+
+        with mock.patch("analyzer.services.badminton_pose_estimator.RFDETRPersonDetector"), \
+             mock.patch("analyzer.services.badminton_pose_estimator.RFDETRShuttleDetector"):
+            tracker = BadmintonVideoTracker(
+                use_instanthmr=False,
+                enable_3d_court_world=True,
+                court_calibration={"court_region": "half"},
+            )
+            tracker.prepare_shuttle_background(frames, fps=30.0, process_interval=1)
+            self.assertIsNotNone(tracker.court_world)
+
+
+class ShuttlePhysicsTests(SimpleTestCase):
+    def test_kalman_outlier_rejection_and_velocity_reversal_hit(self):
+        kf = ShuttleKalmanFilter()
+        kf.configure_fps(30.0)
+        accepted1, _, _ = kf.gate_and_update(100.0, 200.0, 1, fps=30.0)
+        accepted2, _, _ = kf.gate_and_update(112.0, 198.0, 2, fps=30.0)
+        outlier, _, _ = kf.gate_and_update(900.0, 50.0, 3, fps=30.0)
+        self.assertTrue(accepted1)
+        self.assertTrue(accepted2)
+        self.assertFalse(outlier)
+
+        # Build incoming shuttle (+X toward wrist at frame 10 -> x=300, y=200), then sharp smash rebound (-X, +Y)
+        raw = []
+        wrist = []
+        for f in range(1, 20):
+            if f <= 10:
+                x = 120.0 + f * 18.0
+                y = 200.0 - (f - 5) * 1.5
+            else:
+                x = 300.0 - (f - 10) * 32.0
+                y = 192.5 + (f - 10) * 12.0
+            raw.append((f, x, y))
+            wrist.append((f, 305.0, 200.0))
+        # Inject isolated outlier at frame 6
+        raw[5] = (6, 980.0, 20.0)
+
+        smoothed, rejected = filter_and_smooth_trajectory(raw, fps=30.0)
+        self.assertEqual(rejected, 1)
+        hit = detect_hit_frame(smoothed, wrist, fps=30.0)
+        self.assertIsNotNone(hit)
+        self.assertLessEqual(abs(hit["frame_idx"] - 10), 1)
+        self.assertGreater(hit["direction_change_deg"], 90.0)
+
+    def test_isolated_single_frame_shuttle_blip_rejected(self):
+        import torch
+
+        with mock.patch("analyzer.services.badminton_pose_estimator.RFDETRPersonDetector"), \
+             mock.patch("analyzer.services.badminton_pose_estimator.RFDETRShuttleDetector"):
+            tracker = BadmintonVideoTracker(use_instanthmr=False)
+        tracker.video_fps = 240.0
+        tracker.tracked_id = 0
+
+        fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        kps = np.zeros((1, 17, 3), dtype=np.float32)
+        kps[0, :, 2] = 0.9
+        kps[0, tracker.KEYPOINTS["RIGHT_SHOULDER"], :2] = [800, 380]
+        kps[0, tracker.KEYPOINTS["RIGHT_ELBOW"], :2] = [840, 350]
+        kps[0, tracker.KEYPOINTS["RIGHT_WRIST"], :2] = [868, 326]
+        kps[0, tracker.KEYPOINTS["LEFT_SHOULDER"], :2] = [740, 380]
+        kp_tensor = torch.from_numpy(kps)
+
+        # Case 1: isolated single-frame blip right on the player's wrist
+        blip_box = np.array([856.0, 314.0, 880.0, 338.0], dtype=np.float32)
+        with mock.patch.object(tracker, "detect_shuttlecock", return_value=blip_box):
+            tracker.analyze_frame(fake_frame, kp_tensor, 2.517, frame_idx=604, skip_overlay=True)
+            tracker.shuttle_trajectory.append((604, 868.0, 326.0))
+        self.assertIsNone(tracker.min_distance_frame)
+        tracker.finalize_shot_detection([fake_frame], fps=240.0)
+        self.assertIsNone(tracker.overlay_telemetry_frames[0]["sh"])
+
+        # Case 2: coherent 2-frame track is confirmed for min_distance_frame and kept in overlay telemetry
+        box1 = np.array([820.0, 300.0, 844.0, 324.0], dtype=np.float32)
+        box2 = np.array([856.0, 314.0, 880.0, 338.0], dtype=np.float32)
+        tracker.shuttle_trajectory.clear()
+        tracker.overlay_telemetry_frames.clear()
+        tracker.min_distance_frame = None
+        tracker.min_shuttle_distance = float("inf")
+
+        def _seq_detect(*args, **kwargs):
+            fi = kwargs.get("frame_idx")
+            if fi == 600:
+                tracker.shuttle_trajectory.append((600, 832.0, 312.0))
+                return box1
+            tracker.shuttle_trajectory.append((604, 868.0, 326.0))
+            return box2
+
+        with mock.patch.object(tracker, "detect_shuttlecock", side_effect=_seq_detect):
+            tracker.analyze_frame(fake_frame, kp_tensor, 2.500, frame_idx=600, skip_overlay=True)
+            tracker.analyze_frame(fake_frame, kp_tensor, 2.517, frame_idx=604, skip_overlay=True)
+        self.assertIsNotNone(tracker.min_distance_frame)
+        self.assertAlmostEqual(tracker.min_distance_frame["timestamp"], 2.517, places=3)
+        tracker.finalize_shot_detection([fake_frame], fps=240.0)
+        self.assertIsNotNone(tracker.overlay_telemetry_frames[0]["sh"])
+        self.assertIsNotNone(tracker.overlay_telemetry_frames[1]["sh"])
+
+        # Case 3: slow-drifting static background object (2 px per 8 frames @ 240 fps = 60 px/s) is rejected
+        tracker.shuttle_trajectory.clear()
+        tracker.overlay_telemetry_frames.clear()
+        tracker.min_distance_frame = None
+        tracker.min_shuttle_distance = float("inf")
+        vent_seq = [(352, 1064.0, 216.0), (360, 1066.0, 216.0), (368, 1068.0, 216.0)]
+        vent_map = {f: np.array([x - 16.0, y - 16.0, x + 16.0, y + 16.0], dtype=np.float32) for f, x, y in vent_seq}
+
+        def _vent_detect(*args, **kwargs):
+            fi = kwargs.get("frame_idx")
+            bx = vent_map[fi]
+            tracker.shuttle_trajectory.append((fi, 0.5 * float(bx[0] + bx[2]), 0.5 * float(bx[1] + bx[3])))
+            return bx
+
+        with mock.patch.object(tracker, "detect_shuttlecock", side_effect=_vent_detect):
+            for fi, _, _ in vent_seq:
+                tracker.analyze_frame(fake_frame, kp_tensor, fi / 240.0, frame_idx=fi, skip_overlay=True)
+        self.assertIsNone(tracker.min_distance_frame)
+        tracker.finalize_shot_detection([fake_frame], fps=240.0)
+        self.assertTrue(all(fr["sh"] is None for fr in tracker.overlay_telemetry_frames))
+
+
+class MultimodalAndPreAnalysisTests(TestCase):
+    def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
+
+    def test_deterministic_diagnoses_and_multimodal_payload(self):
+        summary = {
+            "status": "complete",
+            "shot_type": "smash",
+            "angles": {"pre_hit": 67.53, "hit": 179.49, "follow_through": 170.3},
+            "ideal_angles": {"pre_hit": 90, "hit": 165, "follow_through": 150},
+            "angle_differences": {"pre_hit": None, "hit": None, "follow_through": None},
+            "timing": {"preparation_time": 0.75, "follow_through_time": 0.05},
+            "footwork_3d": {
+                "phases": {
+                    "hit": {
+                        "left_knee_angle_3d": 170.0,
+                        "right_knee_angle_3d": 168.0,
+                        "stance_width_m": 0.28,
+                        "contact_above_head_m": 0.04,
+                    }
+                }
+            },
+        }
+        diag = build_biomechanical_diagnoses(summary)
+        self.assertEqual(diag["pre_hit_elbow"]["status"], "cramped_too_bent")
+        self.assertEqual(diag["hit_elbow"]["status"], "over_extended_locked")
+        self.assertIn("avoid locking straight", diag["hit_elbow"]["cue"])
+        self.assertTrue(diag.get("footwork_flags"))
+
+        fake_img = np.zeros((100, 100, 3), dtype=np.uint8)
+        with mock.patch("analyzer.services.ollama_feedback_service.requests.post") as mock_post:
+            resp = mock.Mock()
+            resp.status_code = 200
+            resp.json.return_value = {"choices": [{"message": {"content": "Overall Assessment: Solid drill target."}}]}
+            resp.raise_for_status.return_value = None
+            mock_post.return_value = resp
+
+            generate_feedback(summary, keyframe_images={"hit": fake_img})
+            sent_content = mock_post.call_args[1]["json"]["messages"][1]["content"]
+            self.assertIsInstance(sent_content, list)
+            self.assertEqual(sent_content[0]["type"], "text")
+            self.assertEqual(sent_content[1]["type"], "image_url")
+            self.assertTrue(sent_content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
+
+    def test_upload_form_and_start_analysis_opt_in_3d_court(self):
+        from django.contrib.auth.models import User
+
+        user = User.objects.create_user(username="owner_start", password="StrongTestPassword!99")
+        self.client.force_login(user)
+        form = VideoUploadForm()
+        self.assertIn("enable_3d_court_world", form.fields)
+        self.assertIn("court_region", form.fields)
+
+        vid = SimpleUploadedFile("clip.mp4", b"fake-mp4-bytes", content_type="video/mp4")
+        obj = VideoAnalysis.objects.create(user=user, input_video=vid, shot_type="smash")
+        self.assertFalse(obj.enable_3d_court_world)
+
+        with mock.patch("analyzer.views.ANALYSIS_EXECUTOR.submit") as mock_submit:
+            url = reverse("analyzer:start_analysis", args=[obj.id])
+            res = self.client.post(
+                url,
+                data=json.dumps({"enable_3d_court_world": True, "court_region": "half"}),
+                content_type="application/json",
+            )
+            self.assertEqual(res.status_code, 200)
+            obj.refresh_from_db()
+            self.assertTrue(obj.enable_3d_court_world)
+            self.assertEqual(obj.court_region, "half")
+            mock_submit.assert_called_once()
+
+    def test_conditional_rallylens_panel_and_partial_court_save(self):
+        from django.contrib.auth.models import User
+
+        user = User.objects.create_user(username="owner_rally", password="StrongTestPassword!99")
+        self.client.force_login(user)
+        vid = SimpleUploadedFile("clip.mp4", b"fake-mp4-bytes", content_type="video/mp4")
+        # Plain single-shot analysis without 3D court world -> hides RallyLens panel
+        shot_only = VideoAnalysis.objects.create(
+            user=user,
+            input_video=vid,
+            shot_type="smash",
+            enable_3d_court_world=False,
+            is_analyzed=True,
+            analysis_summary={"status": "complete", "shot_type": "smash"},
+        )
+        res_hidden = self.client.get(reverse("analyzer:analysis_detail", args=[shot_only.id]))
+        self.assertEqual(res_hidden.status_code, 200)
+        self.assertNotIn(b"RallyLens Court &amp; Spatial Analytics", res_hidden.content)
+
+        # Game analysis mode -> shows RallyLens panel + interactive calibration canvas
+        game_obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("game.mp4", b"fake-mp4-bytes", content_type="video/mp4"),
+            shot_type="game_analysis",
+            is_analyzed=True,
+            analysis_summary={
+                "status": "complete",
+                "shot_type": "game_analysis",
+                "key_frames": {
+                    "hit": {"timestamp": 1.0, "keypoints": [[500, 400, 0.9]] * 17}
+                },
+            },
+        )
+        res_shown = self.client.get(reverse("analyzer:analysis_detail", args=[game_obj.id]))
+        self.assertEqual(res_shown.status_code, 200)
+        self.assertIn(b"RallyLens Court &amp; Spatial Analytics", res_shown.content)
+        self.assertIn(b"calibrationCanvas", res_shown.content)
+
+        # Save partial-court calibration -> validates, computes full 6.10x13.40 world, returns extrapolated_lines
+        save_url = reverse("analyzer:save_court_calibration", args=[game_obj.id])
+        res_save = self.client.post(
+            save_url,
+            data=json.dumps({
+                "court_region": "left_rear_to_net",
+                "points": [[220, 460], [920, 480], [720, 620], [160, 640]],
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res_save.status_code, 200)
+        body = res_save.json()
+        self.assertEqual(body["status"], "ok")
+        self.assertTrue(len(body.get("extrapolated_lines", [])) > 0)
+        self.assertEqual(body["court_world_3d"]["court_dimensions_m"], [6.1, 13.4])
+
+    def test_rawvideo_ffmpeg_command_and_instanthmr_joints_only(self):
+        from analyzer.services.instanthmr_service import InstantHMREstimator
+        from analyzer.services.video_analysis_app import build_ffmpeg_command
+
+        nv_cmd = build_ffmpeg_command(1920, 1080, 60.0, "out.mp4", use_nvenc=True)
+        self.assertIn("rawvideo", nv_cmd)
+        self.assertIn("bgr24", nv_cmd)
+        self.assertIn("h264_nvenc", nv_cmd)
+        self.assertNotIn("png", nv_cmd)
+
+        cpu_cmd = build_ffmpeg_command(1280, 720, 30.0, "out.mp4", use_nvenc=False)
+        self.assertIn("libx264", cpu_cmd)
+        self.assertIn("veryfast", cpu_cmd)
+
+        est = InstantHMREstimator.__new__(InstantHMREstimator)
+        est.is_ready = True
+        est.provider = "CPUExecutionProvider"
+        est.focal = None
+        est.input_size = 288
+        est.cliff_focal = True
+        est.n_crops = 0
+        est.scales = (1.0,)
+        est.pose_filter = None
+        est.network = mock.MagicMock()
+        est.network.run.return_value = [
+            np.zeros((1, 204), dtype=np.float32),
+            np.zeros((1, 45), dtype=np.float32),
+            np.array([[0.0, 0.0, 4.0]], dtype=np.float32),
+            np.zeros((1, 70, 2), dtype=np.float32),
+        ]
+        est.body = mock.MagicMock()
+        est.body.run.return_value = [np.zeros((1, 70, 3), dtype=np.float32)]
+
+        fake_img = np.zeros((480, 640, 3), dtype=np.uint8)
+        res = est.predict(fake_img, [[100.0, 50.0, 300.0, 400.0]])
+        self.assertEqual(len(res), 1)
+        est.body.run.assert_called_once()
+        self.assertEqual(est.body.run.call_args[0][0], ["joints_3d"])
+
+    def test_instanthmr_crop_first_bgr_to_rgb(self):
+        from analyzer.services.instanthmr_service import InstantHMREstimator
+
+        est = InstantHMREstimator.__new__(InstantHMREstimator)
+        est.input_size = 288
+        est.cliff_focal = True
+        # Pure blue in BGR = (255, 0, 0) -> pure blue in RGB = (0, 0, 255)
+        img_bgr = np.zeros((480, 640, 3), dtype=np.uint8)
+        img_bgr[:, :, 0] = 255
+        crop_rgb, _, _ = est._crop(img_bgr, np.array([100.0, 100.0, 300.0, 300.0]), 1.0, 800.0)
+        self.assertEqual(crop_rgb.shape, (288, 288, 3))
+        self.assertGreater(int(crop_rgb[144, 144, 2]), 250)
+        self.assertEqual(int(crop_rgb[144, 144, 0]), 0)
+
+    def test_tracknet_detect_batch_stride3_all_heatmaps(self):
+        import torch
+        from analyzer.services.tracknet_service import TrackNetV6Tracker
+
+        tn = TrackNetV6Tracker.__new__(TrackNetV6Tracker)
+        tn.device = torch.device("cpu")
+        tn.threshold = 0.35
+        tn.box_radius = 12
+        tn.temporal_lag = 2
+        tn.is_ready = True
+
+        # Fake model returning 3 distinct heatmap peaks per batch item
+        class DummyNet(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.calls = 0
+
+            def forward(self, x):
+                self.calls += 1
+                bs = x.shape[0]
+                out = torch.zeros((bs, 3, 288, 512), dtype=torch.float32)
+                for b in range(bs):
+                    out[b, 0, 50, 100] = 0.9
+                    out[b, 1, 100, 200] = 0.9
+                    out[b, 2, 150, 300] = 0.9
+                return out
+
+        dummy = DummyNet()
+        tn.model = dummy
+        small_frames = [np.zeros((288, 512, 3), dtype=np.uint8) for _ in range(12)]
+        frame_indices = [i * 4 for i in range(12)]
+        out_map = tn.detect_batch(small_frames, (1024, 576), frame_indices, batch_size=4)
+        self.assertEqual(len(out_map), 12)
+        self.assertTrue(all(v is not None for v in out_map.values()))
+        # With lag=2, stride-2 (ch1 + ch2), and N=12 -> 6 triplets across 2 batches of 4
+        self.assertEqual(dummy.calls, 2)
+
+    def test_prepare_playable_output_video_copy_vs_transcode(self):
+        from analyzer.services.video_analysis_app import prepare_playable_output_video
+
+        with mock.patch("analyzer.services.video_analysis_app._probe_video_codec", return_value=("h264", "yuv420p")), \
+             mock.patch("analyzer.services.video_analysis_app.subprocess.run") as mock_run, \
+             mock.patch("analyzer.services.video_analysis_app.os.path.exists", return_value=True):
+            mock_run.return_value = mock.Mock(returncode=0, stderr=b"")
+            mode = prepare_playable_output_video("in.mp4", "out.mp4", 240.0)
+            self.assertEqual(mode, "stream_copy")
+            cmd = mock_run.call_args[0][0]
+            self.assertIn("copy", cmd)
+            self.assertIn("+faststart", cmd)
+
+        with mock.patch("analyzer.services.video_analysis_app._probe_video_codec", return_value=("hevc", "yuv420p")), \
+             mock.patch("analyzer.services.video_analysis_app.subprocess.run") as mock_run:
+            mock_run.return_value = mock.Mock(returncode=0, stderr=b"")
+            mode = prepare_playable_output_video("in.mov", "out.mp4", 120.0, use_nvenc=True)
+            self.assertEqual(mode, "transcode")
+            cmd = mock_run.call_args[0][0]
+            self.assertIn("h264_nvenc", cmd)
+            self.assertIn("60.000", cmd)
+
+    def test_analysis_detail_renders_client_canvas_telemetry(self):
+        from django.contrib.auth.models import User
+
+        user = User.objects.create_user(username="owner_canvas", password="StrongTestPassword!99")
+        self.client.force_login(user)
+        vid = SimpleUploadedFile("clip.mp4", b"fake-mp4-bytes", content_type="video/mp4")
+        out_vid = SimpleUploadedFile("out.mp4", b"fake-out-bytes", content_type="video/mp4")
+        obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=vid,
+            output_video=out_vid,
+            shot_type="smash",
+            is_analyzed=True,
+            analysis_summary={
+                "status": "complete",
+                "shot_type": "smash",
+                "video_fps": 240.0,
+                "overlay_telemetry": {
+                    "version": 1,
+                    "width": 1920,
+                    "height": 1080,
+                    "pose_backend": "3D",
+                    "targets": {"hit": 165},
+                    "court_lines": [],
+                    "frames": [{"t": 0.1, "f": 24, "p": "hit", "ok": 1, "g": 162.5, "s": 104.0, "b": [0.5, 140, 145, 18], "kp": [[100, 100, 0.9]] * 17, "sh": [120, 90, 14], "cp": None}],
+                },
+            },
+        )
+        res = self.client.get(reverse("analyzer:analysis_detail", args=[obj.id]))
+        self.assertEqual(res.status_code, 200)
+        self.assertIn(b"overlay-telemetry-json", res.content)
+        self.assertIn(b"toggleOverlaySkeleton", res.content)
+        self.assertNotIn(b"analysis_data", res.content)
+
+    def test_rfdetr_person_and_shuttle_detectors_replace_yolo(self):
+        import supervision as sv
+        from analyzer.services import badminton_pose_estimator as bpe
+        from analyzer.services.rfdetr_service import RFDETRPersonDetector, RFDETRShuttleDetector
+
+        # Verify badminton_pose_estimator does not reference ultralytics YOLO
+        self.assertFalse(hasattr(bpe, "YOLO"))
+        with open(bpe.__file__, "r", encoding="utf-8") as f:
+            self.assertNotIn("ultralytics", f.read())
+
+        # RFDETRPersonDetector filters to COCO class_id == 1 ('person') and picks nearest to prev_center
+        fake_det = sv.Detections(
+            xyxy=np.array([[10, 10, 100, 200], [500, 100, 650, 450], [900, 120, 1020, 460]], dtype=np.float32),
+            confidence=np.array([0.95, 0.88, 0.91], dtype=np.float32),
+            class_id=np.array([43, 1, 1], dtype=np.int64),  # 43=racket, 1=person
+        )
+        pdet = RFDETRPersonDetector.__new__(RFDETRPersonDetector)
+        pdet.is_ready = True
+        pdet.model = mock.MagicMock()
+        pdet.model.predict.return_value = fake_det
+
+        dummy_bgr = np.zeros((720, 1280, 3), dtype=np.uint8)
+        boxes, confs = pdet.detect_persons(dummy_bgr, conf=0.45)
+        self.assertEqual(len(boxes), 2)
+        self.assertGreater(confs[0], confs[1])  # sorted descending (0.91 before 0.88)
+
+        chosen = pdet.detect_primary_person(dummy_bgr, prev_center=(570.0, 270.0), conf=0.45)
+        self.assertIsNotNone(chosen)
+        self.assertAlmostEqual(float(chosen[0]), 500.0, delta=0.1)
+
+        # RFDETRShuttleDetector returns confidence-sorted boxes
+        sdet = RFDETRShuttleDetector.__new__(RFDETRShuttleDetector)
+        sdet.is_ready = True
+        sdet.model = mock.MagicMock()
+        sdet.model.predict.return_value = sv.Detections(
+            xyxy=np.array([[100, 100, 120, 120], [300, 200, 325, 225]], dtype=np.float32),
+            confidence=np.array([0.40, 0.82], dtype=np.float32),
+            class_id=np.array([0, 0], dtype=np.int64),
+        )
+        sboxes, sconfs = sdet.detect(dummy_bgr, conf=0.25)
+        self.assertEqual(len(sboxes), 2)
+        self.assertAlmostEqual(float(sconfs[0]), 0.82, delta=1e-4)
+        self.assertAlmostEqual(float(sboxes[0][0]), 300.0, delta=0.1)
+
+    def test_duplicate_upload_deduplication_and_refcounted_delete(self):
+        from django.contrib.auth.models import User
+        from analyzer.models import compute_file_sha256
+
+        user = User.objects.create_user(username="owner_dedup", password="StrongTestPassword!99")
+        self.client.force_login(user)
+        payload_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"badminton-clip-data" * 16
+        upload_url = reverse("analyzer:upload_video")
+
+        res1 = self.client.post(
+            upload_url,
+            {
+                "title": "First",
+                "shot_type": "smash",
+                "process_interval": 2,
+                "input_video": SimpleUploadedFile("clip1.mp4", payload_bytes, content_type="video/mp4"),
+            },
+        )
+        res2 = self.client.post(
+            upload_url,
+            {
+                "title": "Second",
+                "shot_type": "clear",
+                "process_interval": 2,
+                "input_video": SimpleUploadedFile("clip2.mp4", payload_bytes, content_type="video/mp4"),
+            },
+        )
+        self.assertEqual(res1.status_code, 302)
+        self.assertEqual(res2.status_code, 302)
+
+        rows = list(VideoAnalysis.objects.filter(user=user).order_by("id"))
+        self.assertEqual(len(rows), 2)
+        expected_sha = compute_file_sha256(SimpleUploadedFile("chk.mp4", payload_bytes))
+        self.assertEqual(rows[0].video_sha256, expected_sha)
+        self.assertEqual(rows[1].video_sha256, expected_sha)
+        self.assertEqual(rows[0].input_video.name, f"videos/{expected_sha[:16]}.mp4")
+        self.assertEqual(rows[1].input_video.name, rows[0].input_video.name)
+
+        videos_dir = os.path.join(self._media_tmp.name, "videos")
+        self.assertEqual(len(os.listdir(videos_dir)), 1)
+        shared_path = rows[0].input_video.path
+        self.assertTrue(os.path.isfile(shared_path))
+
+        # Deleting first row must preserve shared file; deleting second removes it
+        rows[0].delete()
+        self.assertTrue(os.path.isfile(shared_path))
+        rows[1].delete()
+        self.assertFalse(os.path.isfile(shared_path))
+
+    def test_save_frame_as_image_resizes_1080p_to_960x540_jpeg(self):
+        from django.contrib.auth.models import User
+        from analyzer.services.video_analysis_app import DjangoVideoAnalysisApp
+
+        user = User.objects.create_user(username="owner_kf", password="StrongTestPassword!99")
+        obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("kf.mp4", b"fake-mp4", content_type="video/mp4"),
+            shot_type="smash",
+        )
+        app = DjangoVideoAnalysisApp(obj)
+        frame_1080p = np.full((1080, 1920, 3), (80, 140, 200), dtype=np.uint8)
+        self.assertTrue(app.save_frame_as_image(frame_1080p, "hit_frame"))
+        self.assertTrue(obj.hit_frame.name.endswith(".jpg"))
+
+        saved = cv2.imread(obj.hit_frame.path)
+        self.assertIsNotNone(saved)
+        self.assertEqual(saved.shape, (540, 960, 3))
