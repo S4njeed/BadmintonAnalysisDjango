@@ -26,11 +26,11 @@
             </div>
             <div class="card-body">
                 <ol class="mb-0">
-                    <li class="mb-2">Upload a video of your badminton play</li>
-                    <li class="mb-2">Select the shot type you want to analyze (Smash, Clear, Drop Shot)</li>
-                    <li class="mb-2">Adjust processing options if needed</li>
-                    <li class="mb-2">Our AI analyzes your form using pose estimation</li>
-                    <li>Get detailed feedback on your technique with key frame analysis</li>
+                    <li class="mb-2">Upload a video (MP4, MOV, AVI, MKV, or WEBM)</li>
+                    <li class="mb-2">Select a mode: Smash, Clear, Drop Shot, or Game / Match (RallyLens)</li>
+                    <li class="mb-2">Choose Dominant Hand (Right, Left, or Auto-Detect) and optional 3D Court World</li>
+                    <li class="mb-2">InstantHMR v1.1 (3D pose) + TrackNetV6 track your swing and shuttle flight</li>
+                    <li>Review AI coaching cues, track Progress Trends, and compare sessions side-by-side</li>
                 </ol>
             </div>
         </div>
@@ -59,7 +59,7 @@
             </div>
             <div class="card-body">
                 {% if recent_analyses %}
-                    <a>Here are the three most recent analyses of the website.</a>
+                    <p class="small text-muted mb-2">Your three most recent completed analyses:</p>
                     <div class="list-group">
                         {% for analysis in recent_analyses %}
                             <a href="{% url 'analyzer:analysis_detail' analysis.id %}" class="list-group-item list-group-item-action">
@@ -87,22 +87,35 @@
         
         <div class="card mt-2">
             <div class="card-header bg-primary text-white">
-                <h5 class="mb-0">Supported Shot Types</h5>
+                <h5 class="mb-0">Supported Analysis Modes</h5>
             </div>
             <div class="card-body">
-                <div class="row">
-                    <div class="col-md-4 text-center mb-3">
-                        <div class="h5">Smash</div>
-                        <p class="small text-muted">Powerful overhead shot</p>
+                <div class="row text-center">
+                    <div class="col-6 col-md-3 mb-2">
+                        <div class="h6 mb-1">Smash</div>
+                        <p class="small text-muted mb-0">Powerful overhead</p>
                     </div>
-                    <div class="col-md-4 text-center mb-3">
-                        <div class="h5">Clear</div>
-                        <p class="small text-muted">High defensive shot</p>
+                    <div class="col-6 col-md-3 mb-2">
+                        <div class="h6 mb-1">Clear</div>
+                        <p class="small text-muted mb-0">High defensive</p>
                     </div>
-                    <div class="col-md-4 text-center mb-3">
-                        <div class="h5">Drop Shot</div>
-                        <p class="small text-muted">Soft deceptive shot</p>
+                    <div class="col-6 col-md-3 mb-2">
+                        <div class="h6 mb-1">Drop Shot</div>
+                        <p class="small text-muted mb-0">Soft deceptive</p>
                     </div>
+                    <div class="col-6 col-md-3 mb-2">
+                        <div class="h6 mb-1">Game / Match</div>
+                        <p class="small text-muted mb-0">RallyLens tracking</p>
+                    </div>
+                </div>
+                <hr class="my-2">
+                <div class="d-flex flex-wrap justify-content-center gap-2">
+                    <a href="{% url 'analyzer:progress_dashboard' %}" class="btn btn-outline-primary btn-sm">
+                        <i class="fas fa-chart-line me-1"></i>Progress Trends
+                    </a>
+                    <a href="{% url 'analyzer:compare_analyses' %}" class="btn btn-outline-secondary btn-sm">
+                        <i class="fas fa-columns me-1"></i>Compare Sessions
+                    </a>
                 </div>
             </div>
         </div>

@@ -14,6 +14,7 @@ from django.contrib import messages
 from django.contrib.auth import login  # Import login function
 from django.contrib.auth.decorators import login_required  # Import login_required
 from django.core.cache import cache
+from django.core.paginator import Paginator
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -150,12 +151,32 @@ def analysis_detail(request, analysis_id):
     }
     return render(request, 'analyzer/analysis_detail.html', context)
 
-@login_required # Require login to view history
+@login_required  # Require login to view history
 def analysis_history(request):
-    """Display user's analysis history."""
-    # Filter analyses by the currently logged-in user
-    analyses = VideoAnalysis.objects.filter(user=request.user).order_by('-created_at')
-    return render(request, 'analyzer/history.html', {'analyses': analyses})
+    """Display user's analysis history with shot-type filter, metric previews, and pagination."""
+    selected_shot = (request.GET.get('shot_type') or 'all').strip().lower()
+    valid_shots = dict(VideoAnalysis.SHOT_TYPES)
+    if selected_shot != 'all' and selected_shot not in valid_shots:
+        selected_shot = 'all'
+
+    qs = VideoAnalysis.objects.filter(user=request.user).order_by('-created_at', '-id')
+    if selected_shot != 'all':
+        qs = qs.filter(shot_type=selected_shot)
+
+    paginator = Paginator(qs, 15)
+    page_obj = paginator.get_page(request.GET.get('page'))
+    rows = []
+    for a in page_obj.object_list:
+        metrics = _extract_session_metrics(a) if a.is_analyzed else None
+        rows.append({'analysis': a, 'metrics': metrics})
+
+    return render(request, 'analyzer/history.html', {
+        'analyses': page_obj.object_list,
+        'rows': rows,
+        'page_obj': page_obj,
+        'selected_shot': selected_shot,
+        'shot_choices': [('all', 'All')] + list(VideoAnalysis.SHOT_TYPES),
+    })
 
 
 @login_required
@@ -204,6 +225,9 @@ def start_analysis(request, analysis_id):
     if payload.get('dominant_hand') in dict(VideoAnalysis.DOMINANT_HAND_CHOICES):
         analysis.dominant_hand = payload['dominant_hand']
         update_fields.append('dominant_hand')
+    if payload.get('shot_type') in dict(VideoAnalysis.SHOT_TYPES):
+        analysis.shot_type = payload['shot_type']
+        update_fields.append('shot_type')
 
     # Clear previous results if any (and collect old paths to delete if unreferenced)
     old_files_to_cleanup = []
@@ -453,6 +477,90 @@ def analysis_feedback(request, analysis_id):
         'ai_feedback': raw_fb,
         'parsed_feedback': parsed,
     })
+
+
+@login_required
+def regenerate_feedback(request, analysis_id):
+    """Re-run local AI coaching feedback asynchronously using saved metrics and keyframes."""
+    if request.method != 'POST':
+        return JsonResponse({'status': 'error', 'message': 'POST required'}, status=405)
+
+    if _is_rate_limited(f'rl:regen:{request.user.id}', limit=10, window_sec=60):
+        return JsonResponse({'status': 'error', 'message': 'Too many requests. Please wait a minute.'}, status=429)
+
+    analysis = _get_owned_analysis(request, analysis_id)
+    summary = dict(analysis.analysis_summary) if isinstance(analysis.analysis_summary, dict) else {}
+    if not analysis.is_analyzed or summary.get('status') != 'complete':
+        return JsonResponse({'status': 'error', 'message': 'Analysis must be completed first.'}, status=400)
+
+    summary['ai_feedback'] = ''
+    summary['ai_feedback_status'] = 'pending'
+    analysis.analysis_summary = summary
+    analysis.save(update_fields=['analysis_summary', 'updated_at'])
+
+    keyframe_paths = {}
+    for phase, field_name in (
+        ('pre_hit', 'pre_hit_frame'),
+        ('hit', 'hit_frame'),
+        ('follow_through', 'follow_through_frame'),
+    ):
+        field_file = getattr(analysis, field_name, None)
+        if field_file and getattr(field_file, 'name', None):
+            try:
+                if os.path.isfile(field_file.path):
+                    keyframe_paths[phase] = field_file.path
+            except Exception:
+                continue
+
+    FEEDBACK_EXECUTOR.submit(_run_deferred_feedback, analysis.id, keyframe_paths)
+    return JsonResponse({'status': 'pending', 'message': 'Regenerating AI coaching feedback...'})
+
+
+@login_required
+def export_report(request, analysis_id):
+    """Export an owned analysis report as downloadable JSON or printable HTML/PDF view."""
+    import json
+
+    analysis = _get_owned_analysis(request, analysis_id)
+    summary = analysis.analysis_summary if isinstance(analysis.analysis_summary, dict) else {}
+    dominant_hand = str(summary.get('dominant_hand') or analysis.dominant_hand or 'right')
+    parsed_feedback = parse_coaching_feedback(summary.get('ai_feedback', ''))
+    fw_phases = ((summary.get('footwork_3d') or {}).get('phases')) or {}
+    hit_footwork = fw_phases.get('hit') or fw_phases.get('pre_hit')
+
+    fmt = (request.GET.get('format') or 'json').strip().lower()
+    if fmt == 'print':
+        return render(request, 'analyzer/print_report.html', {
+            'analysis': analysis,
+            'summary': summary,
+            'dominant_hand': dominant_hand,
+            'parsed_feedback': parsed_feedback,
+            'hit_footwork': hit_footwork,
+        })
+
+    report = {
+        'id': analysis.id,
+        'title': analysis.title or f"Analysis #{analysis.id}",
+        'created_at': analysis.created_at.isoformat(),
+        'shot_type': analysis.shot_type,
+        'shot_type_display': analysis.get_shot_type_display(),
+        'dominant_hand': dominant_hand,
+        'pose_backend': summary.get('pose_backend'),
+        'angles': summary.get('angles'),
+        'ideal_angles': summary.get('ideal_angles'),
+        'angle_differences': summary.get('angle_differences'),
+        'timing': summary.get('timing'),
+        'footwork_3d': summary.get('footwork_3d'),
+        'shuttle_physics': summary.get('shuttle_physics'),
+        'court_world_3d': summary.get('court_world_3d'),
+        'rally_analysis': summary.get('rally_analysis'),
+        'ai_feedback': summary.get('ai_feedback', ''),
+        'parsed_feedback': parsed_feedback,
+    }
+    resp = HttpResponse(json.dumps(report, indent=2), content_type='application/json')
+    resp['Content-Disposition'] = f'attachment; filename="analysis_{analysis.id}_report.json"'
+    resp['X-Content-Type-Options'] = 'nosniff'
+    return resp
 
 
 @login_required

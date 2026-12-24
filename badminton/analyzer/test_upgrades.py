@@ -95,6 +95,22 @@ class CourtWorldAndWhiteLineTests(SimpleTestCase):
         for _, cy in res["corners"]:
             self.assertGreaterEqual(cy, 340.0)
 
+    def test_detect_white_line_court_handles_2d_hough_output(self):
+        frame = np.full((720, 1280, 3), (95, 145, 190), dtype=np.uint8)
+        frame[:350, :] = (160, 160, 160)
+        # OpenCV 4.11+ may return 2D (N, 4) int32 arrays from cv2.HoughLinesP
+        lines_2d = np.array([
+            [280, 380, 1000, 380],
+            [120, 680, 1160, 680],
+            [280, 380, 120, 680],
+            [1000, 380, 1160, 680],
+            [640, 380, 640, 680],
+        ], dtype=np.int32)
+        with mock.patch("analyzer.services.court_calibration_service.cv2.HoughLinesP", return_value=lines_2d):
+            res = detect_white_line_court(frame)
+        self.assertTrue(res["detected"])
+        self.assertEqual(len(res["corners"]), 4)
+
     def test_order_corners_no_duplicates_and_partial_court_extrapolation(self):
         # Skewed trapezoid where naive sum/diff could repeat a vertex
         skewed = np.array([[95.8, 966.7], [1638.0, 480.0], [2542.2, 1023.9], [420.0, 610.0]], dtype=np.float32)
@@ -1201,3 +1217,122 @@ class ProgressAndCompareTests(TestCase):
         # IDOR: referencing another user's analysis returns 404
         blocked = self.client.get(reverse("analyzer:compare_analyses") + f"?a={a1.id}&b={other.id}")
         self.assertEqual(blocked.status_code, 404)
+
+
+class AdminUiAndReportToolsTests(TestCase):
+    def setUp(self):
+        self._media_tmp = tempfile.TemporaryDirectory()
+        self._media_override = override_settings(MEDIA_ROOT=self._media_tmp.name)
+        self._media_override.enable()
+
+    def tearDown(self):
+        self._media_override.disable()
+        self._media_tmp.cleanup()
+
+    def _make_completed(self, user, shot_type="smash"):
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        return VideoAnalysis.objects.create(
+            user=user,
+            title="Test Smash",
+            input_video=SimpleUploadedFile("s.mp4", mp4, content_type="video/mp4"),
+            output_video=SimpleUploadedFile("so.mp4", mp4, content_type="video/mp4"),
+            shot_type=shot_type,
+            dominant_hand="right",
+            is_analyzed=True,
+            analysis_summary={
+                "status": "complete",
+                "shot_type": shot_type,
+                "dominant_hand": "right",
+                "angles": {"pre_hit": 88.0, "hit": 161.0, "follow_through": 146.0},
+                "ideal_angles": {"pre_hit": 90.0, "hit": 165.0, "follow_through": 150.0},
+                "angle_differences": {"pre_hit": -2.0, "hit": -4.0, "follow_through": -4.0},
+                "ai_feedback": "Overall Assessment: Clean overhead contact.\nKey Adjustments:\n1. Snap wrist earlier.\nPractice Drill: Multi-shuttle smash.",
+                "ai_feedback_status": "ready",
+                "overlay_telemetry": {"version": 1, "frames": [{"t": 0.1, "kp": []}]},
+            },
+        )
+
+    def test_admin_registers_video_analysis_and_analysis_job(self):
+        from django.contrib import admin
+        from analyzer.models import AnalysisJob
+
+        self.assertIn(VideoAnalysis, admin.site._registry)
+        self.assertIn(AnalysisJob, admin.site._registry)
+        va_admin = admin.site._registry[VideoAnalysis]
+        self.assertIn("user", va_admin.list_display)
+        self.assertIn("dominant_hand", va_admin.list_display)
+        self.assertIn("enable_3d_court_world", va_admin.list_display)
+
+    def test_regenerate_feedback_and_export_report_and_idor(self):
+        from django.contrib.auth.models import User
+
+        u1 = User.objects.create_user(username="ux_u1", password="StrongTestPassword!99")
+        u2 = User.objects.create_user(username="ux_u2", password="StrongTestPassword!99")
+        obj = self._make_completed(u1, shot_type="smash")
+
+        # Home page updated copy
+        home_res = self.client.get(reverse("analyzer:home"))
+        self.assertEqual(home_res.status_code, 200)
+        self.assertNotIn(b"most recent analyses of the website", home_res.content)
+        self.assertIn(b"RallyLens", home_res.content)
+        self.assertIn(b"Progress Trends", home_res.content)
+        self.assertIn(b"Compare Sessions", home_res.content)
+
+        # Other user blocked (IDOR)
+        self.client.force_login(u2)
+        self.assertEqual(self.client.post(reverse("analyzer:regenerate_feedback", args=[obj.id])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("analyzer:export_report", args=[obj.id])).status_code, 404)
+
+        self.client.force_login(u1)
+        # GET refused for regenerate_feedback
+        self.assertEqual(self.client.get(reverse("analyzer:regenerate_feedback", args=[obj.id])).status_code, 405)
+
+        # Export JSON excludes bulky overlay_telemetry
+        json_res = self.client.get(reverse("analyzer:export_report", args=[obj.id]) + "?format=json")
+        self.assertEqual(json_res.status_code, 200)
+        self.assertIn(f"analysis_{obj.id}_report.json", json_res["Content-Disposition"])
+        payload = json.loads(json_res.content.decode("utf-8"))
+        self.assertNotIn("overlay_telemetry", payload)
+        self.assertEqual(payload["shot_type"], "smash")
+        self.assertTrue(payload["parsed_feedback"]["is_structured"])
+
+        # Export printable report
+        print_res = self.client.get(reverse("analyzer:export_report", args=[obj.id]) + "?format=print")
+        self.assertEqual(print_res.status_code, 200)
+        self.assertIn(b"Clean overhead contact.", print_res.content)
+        self.assertIn(b"window.print()", print_res.content)
+
+        # Regenerate feedback sets pending and submits worker
+        with mock.patch("analyzer.views.FEEDBACK_EXECUTOR.submit") as mock_submit:
+            regen_res = self.client.post(reverse("analyzer:regenerate_feedback", args=[obj.id]))
+            self.assertEqual(regen_res.status_code, 200)
+            self.assertEqual(regen_res.json()["status"], "pending")
+            mock_submit.assert_called_once()
+        obj.refresh_from_db()
+        self.assertEqual(obj.analysis_summary["ai_feedback_status"], "pending")
+        self.assertEqual(obj.analysis_summary["ai_feedback"], "")
+
+        # History filtering & pagination
+        self._make_completed(u1, shot_type="clear")
+        hist_smash = self.client.get(reverse("analyzer:analysis_history") + "?shot_type=smash&page=1")
+        self.assertEqual(hist_smash.status_code, 200)
+        self.assertEqual(len(hist_smash.context["rows"]), 1)
+        self.assertEqual(hist_smash.context["rows"][0]["analysis"].shot_type, "smash")
+
+        # Re-analyze can switch shot_type in-place
+        from analyzer.views import running_analyses
+        try:
+            with mock.patch("analyzer.views.ANALYSIS_EXECUTOR.submit"):
+                res_re = self.client.post(
+                    reverse("analyzer:start_analysis", args=[obj.id]),
+                    data=json.dumps({"shot_type": "drop_shot", "dominant_hand": "left"}),
+                    content_type="application/json",
+                )
+            self.assertEqual(res_re.status_code, 200)
+            obj.refresh_from_db()
+            self.assertEqual(obj.shot_type, "drop_shot")
+            self.assertEqual(obj.dominant_hand, "left")
+            self.assertFalse(obj.is_analyzed)
+        finally:
+            running_analyses.pop(str(obj.id), None)
+            running_analyses.pop(obj.id, None)

@@ -194,12 +194,81 @@
             {% endif %}
         </div>
     </div>
-    {% if analysis.output_video %}
-    <a href="{% url 'analyzer:download_analysis' analysis.id %}" class="btn btn-sm btn-outline-light">
-        <i class="fas fa-download me-1"></i>Download Video
-    </a>
-    {% endif %}
+    <div class="d-flex flex-wrap gap-2">
+        {% if analysis.is_analyzed %}
+        <button type="button" class="btn btn-sm btn-outline-info" data-bs-toggle="modal" data-bs-target="#reanalyzeModal">
+            <i class="fas fa-sync-alt me-1"></i>Re-Analyze
+        </button>
+        <a href="{% url 'analyzer:export_report' analysis.id %}?format=json" class="btn btn-sm btn-outline-light">
+            <i class="fas fa-file-code me-1"></i>JSON
+        </a>
+        <a href="{% url 'analyzer:export_report' analysis.id %}?format=print" target="_blank" rel="noopener" class="btn btn-sm btn-outline-light">
+            <i class="fas fa-print me-1"></i>Print / PDF
+        </a>
+        {% endif %}
+        {% if analysis.output_video %}
+        <a href="{% url 'analyzer:download_analysis' analysis.id %}" class="btn btn-sm btn-outline-light">
+            <i class="fas fa-download me-1"></i>Download Video
+        </a>
+        {% endif %}
+    </div>
 </div>
+
+{% if analysis.is_analyzed %}
+<div class="modal fade" id="reanalyzeModal" tabindex="-1" aria-labelledby="reanalyzeModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content" style="background-color: #FCFFEF; color: #1e293b;">
+            <div class="modal-header" style="background-color: #44655F; color: #FCFFEF;">
+                <h5 class="modal-title" id="reanalyzeModalLabel"><i class="fas fa-sync-alt me-2"></i>Re-Analyze Video #{{ analysis.id }}</h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div class="mb-3">
+                    <label for="reanalyzeShotType" class="form-label small fw-semibold">Analysis / Shot Mode</label>
+                    <select id="reanalyzeShotType" class="form-select form-select-sm">
+                        <option value="smash" {% if analysis.shot_type == 'smash' %}selected{% endif %}>Smash</option>
+                        <option value="clear" {% if analysis.shot_type == 'clear' %}selected{% endif %}>Clear</option>
+                        <option value="drop_shot" {% if analysis.shot_type == 'drop_shot' %}selected{% endif %}>Drop Shot</option>
+                        <option value="game_analysis" {% if analysis.shot_type == 'game_analysis' %}selected{% endif %}>Game / Match Analysis (RallyLens)</option>
+                    </select>
+                </div>
+                <div class="mb-3">
+                    <label for="reanalyzeDominantHand" class="form-label small fw-semibold">Dominant Hand (Racket Arm)</label>
+                    <select id="reanalyzeDominantHand" class="form-select form-select-sm">
+                        <option value="right" {% if analysis.dominant_hand == 'right' %}selected{% endif %}>Right-Handed</option>
+                        <option value="left" {% if analysis.dominant_hand == 'left' %}selected{% endif %}>Left-Handed</option>
+                        <option value="auto" {% if analysis.dominant_hand == 'auto' %}selected{% endif %}>Auto-Detect</option>
+                    </select>
+                </div>
+                <div class="form-check form-switch mb-2">
+                    <input class="form-check-input" type="checkbox" id="reanalyzeCourtToggle" {% if analysis.enable_3d_court_world %}checked{% endif %}>
+                    <label class="form-check-label small fw-semibold" for="reanalyzeCourtToggle">Enable 3D Court World Positioning</label>
+                </div>
+                <div id="reanalyzeCourtRegionGroup" {% if not analysis.enable_3d_court_world %}style="display: none;"{% endif %}>
+                    <label for="reanalyzeCourtRegion" class="form-label small fw-semibold">Visible Court Region</label>
+                    <select id="reanalyzeCourtRegion" class="form-select form-select-sm">
+                        <option value="full" {% if analysis.court_region == 'full' %}selected{% endif %}>Full Court (6.10m x 13.40m)</option>
+                        <option value="half" {% if analysis.court_region == 'half' %}selected{% endif %}>Half Court (6.10m x 6.70m)</option>
+                        <option value="left_rear_to_net" {% if analysis.court_region == 'left_rear_to_net' %}selected{% endif %}>Partial Side: Left Rear Corner to Net</option>
+                        <option value="right_rear_to_net" {% if analysis.court_region == 'right_rear_to_net' %}selected{% endif %}>Partial Side: Right Rear Corner to Net</option>
+                        <option value="singles_full" {% if analysis.court_region == 'singles_full' %}selected{% endif %}>Singles Full (5.18m x 13.40m)</option>
+                        <option value="singles_half" {% if analysis.court_region == 'singles_half' %}selected{% endif %}>Singles Half (5.18m x 6.70m)</option>
+                        <option value="doubles_front" {% if analysis.court_region == 'doubles_front' %}selected{% endif %}>Front Service Area (6.10m x 1.98m)</option>
+                        <option value="service_box" {% if analysis.court_region == 'service_box' %}selected{% endif %}>Single Service Box (3.05m x 3.96m)</option>
+                    </select>
+                </div>
+                <p class="small text-muted mt-3 mb-0">Re-running replaces the current metrics, keyframes, and AI coaching using the existing uploaded video.</p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" id="confirmReanalyzeBtn" class="btn btn-sm btn-primary">
+                    <i class="fas fa-play me-1"></i>Run Re-Analysis
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+{% endif %}
 
 <div id="analysisProgress" class="card mb-4" {% if not is_running %}style="display: none;"{% endif %}>
     <div class="card-header bg-primary text-white">
@@ -650,130 +719,31 @@
             {% endif %}
         </div>
 
-        <!-- Full-Width Structured AI Coaching Report (or Async Pending Spinner) -->
-        {% if analysis.analysis_summary and analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}
+        <!-- Full-Width Structured AI Coaching Report (Async Polling & Regenerate) -->
+        {% if analysis.analysis_summary and analysis.analysis_summary.status == 'complete' %}
         <div class="col-12 mb-3" id="aiFeedbackSection">
-            <div class="card dashboard-card" id="aiFeedbackCard" data-feedback-url="{% url 'analyzer:analysis_feedback' analysis.id %}">
-                <div class="card-header py-2 d-flex justify-content-between align-items-center">
+            <div class="card dashboard-card" id="aiFeedbackCard"
+                 data-feedback-url="{% url 'analyzer:analysis_feedback' analysis.id %}"
+                 data-regenerate-url="{% url 'analyzer:regenerate_feedback' analysis.id %}"
+                 data-initial-status="{% if analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}pending{% elif analysis.analysis_summary.ai_feedback %}ready{% else %}{{ analysis.analysis_summary.ai_feedback_status|default:'empty' }}{% endif %}">
+                <div class="card-header py-2 d-flex justify-content-between align-items-center gap-2">
                     <h3 class="h6 mb-0"><i class="fas fa-brain me-2"></i>AI Coaching Breakdown</h3>
-                    <span class="badge bg-warning text-dark">Generating...</span>
+                    <div class="d-flex align-items-center gap-2">
+                        <span id="aiFeedbackBadge" class="badge {% if analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}bg-warning text-dark{% elif analysis.analysis_summary.ai_feedback %}bg-light text-dark{% else %}bg-secondary{% endif %}">
+                            {% if analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}Generating...{% elif analysis.analysis_summary.ai_feedback %}Qwen3.5-4B Vision{% else %}Unavailable{% endif %}
+                        </span>
+                        <button type="button" id="regenerateFeedbackBtn" class="btn btn-sm btn-outline-light py-0 px-2" title="Regenerate AI coaching feedback">
+                            <i class="fas fa-redo me-1"></i>Regenerate AI
+                        </button>
+                    </div>
                 </div>
+                {% if analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}
                 <div class="card-body p-4 text-center" id="aiFeedbackBody">
                     <div class="spinner-border text-primary mb-2" role="status" aria-hidden="true"></div>
                     <div class="small text-muted">Video and biomechanical metrics are ready. Generating local Qwen3.5-4B Vision coaching feedback...</div>
                 </div>
-            </div>
-        </div>
-        <script>
-            document.addEventListener('DOMContentLoaded', function() {
-                const card = document.getElementById('aiFeedbackCard');
-                const body = document.getElementById('aiFeedbackBody');
-                if (!card || !body) return;
-                const url = card.getAttribute('data-feedback-url');
-                const badge = card.querySelector('.card-header .badge');
-                let attempts = 0;
-
-                function makeEl(tag, cls, text) {
-                    const el = document.createElement(tag);
-                    if (cls) el.className = cls;
-                    if (text !== undefined && text !== null) el.textContent = String(text);
-                    return el;
-                }
-
-                function renderStructured(pf) {
-                    body.textContent = '';
-                    body.className = 'card-body p-3';
-                    if (badge) {
-                        badge.className = 'badge bg-light text-dark';
-                        badge.textContent = 'Qwen3.5-4B Vision';
-                    }
-                    if (!pf || !pf.is_structured) {
-                        body.appendChild(makeEl('p', 'mb-0', (pf && pf.raw) ? pf.raw : 'Coaching feedback unavailable.'));
-                        return;
-                    }
-                    if (pf.overall) {
-                        const callout = makeEl('div', 'coach-overall-callout mb-3');
-                        callout.appendChild(makeEl('div', 'small fw-bold text-uppercase text-success mb-1', 'Overall Assessment'));
-                        callout.appendChild(makeEl('p', 'mb-0', pf.overall));
-                        body.appendChild(callout);
-                    }
-                    if (Array.isArray(pf.phases) && pf.phases.length > 0) {
-                        const row = makeEl('div', 'row g-3 mb-3');
-                        pf.phases.forEach(p => {
-                            const col = makeEl('div', 'col-md-4');
-                            const box = makeEl('div', 'coach-phase-card phase-' + (p.key || 'hit'));
-                            box.appendChild(makeEl('div', 'fw-bold small text-uppercase mb-1', p.label || p.key || 'Phase'));
-                            box.appendChild(makeEl('p', 'small mb-0 text-secondary', p.text || ''));
-                            col.appendChild(box);
-                            row.appendChild(col);
-                        });
-                        body.appendChild(row);
-                    }
-                    const grid = makeEl('div', 'row g-3');
-                    const leftCol = makeEl('div', 'col-lg-5 d-flex flex-column gap-3');
-                    if (pf.footwork) {
-                        const fwBox = makeEl('div', 'p-3 bg-white border rounded h-100');
-                        fwBox.appendChild(makeEl('div', 'small fw-bold text-uppercase text-primary mb-1', 'Footwork & Court Positioning'));
-                        fwBox.appendChild(makeEl('p', 'small mb-0 text-secondary', pf.footwork));
-                        leftCol.appendChild(fwBox);
-                    }
-                    if (pf.drill) {
-                        const drillBox = makeEl('div', 'coach-drill-box');
-                        drillBox.appendChild(makeEl('div', 'small fw-bold text-uppercase text-success mb-1', 'Recommended Practice Drill'));
-                        drillBox.appendChild(makeEl('p', 'small mb-0', pf.drill));
-                        leftCol.appendChild(drillBox);
-                    }
-                    grid.appendChild(leftCol);
-                    if (Array.isArray(pf.adjustments) && pf.adjustments.length > 0) {
-                        const rightCol = makeEl('div', 'col-lg-7');
-                        rightCol.appendChild(makeEl('div', 'small fw-bold text-uppercase text-muted mb-2', 'Priority Key Adjustments'));
-                        const list = makeEl('div', 'd-flex flex-column gap-2');
-                        pf.adjustments.forEach((item, idx) => {
-                            const row = makeEl('div', 'coach-adj-item');
-                            row.appendChild(makeEl('span', 'coach-adj-num', String(idx + 1)));
-                            row.appendChild(makeEl('div', 'small', item));
-                            list.appendChild(row);
-                        });
-                        rightCol.appendChild(list);
-                        grid.appendChild(rightCol);
-                    }
-                    body.appendChild(grid);
-                }
-
-                function poll() {
-                    attempts += 1;
-                    fetch(url, { credentials: 'same-origin' })
-                        .then(r => r.ok ? r.json() : null)
-                        .then(data => {
-                            if (data && data.status === 'ready') {
-                                renderStructured(data.parsed_feedback || { is_structured: false, raw: data.ai_feedback });
-                                return;
-                            }
-                            if (data && (data.status === 'error' || data.status === 'skipped')) {
-                                body.textContent = '';
-                                body.appendChild(makeEl('p', 'mb-0 text-muted', data.ai_feedback || 'Could not generate AI coaching feedback.'));
-                                if (badge) { badge.className = 'badge bg-secondary'; badge.textContent = 'Unavailable'; }
-                                return;
-                            }
-                            if (attempts < 40) {
-                                setTimeout(poll, 1500);
-                            }
-                        })
-                        .catch(() => {
-                            if (attempts < 40) setTimeout(poll, 2500);
-                        });
-                }
-                setTimeout(poll, 800);
-            });
-        </script>
-        {% elif analysis.analysis_summary and analysis.analysis_summary.ai_feedback %}
-        <div class="col-12 mb-3">
-            <div class="card dashboard-card">
-                <div class="card-header py-2 d-flex justify-content-between align-items-center">
-                    <h3 class="h6 mb-0"><i class="fas fa-brain me-2"></i>AI Coaching Breakdown</h3>
-                    <span class="badge bg-light text-dark">Qwen3.5-4B Vision</span>
-                </div>
-                <div class="card-body p-3">
+                {% elif analysis.analysis_summary.ai_feedback %}
+                <div class="card-body p-3" id="aiFeedbackBody">
                     {% if parsed_feedback.is_structured %}
                         {% if parsed_feedback.overall %}
                         <div class="coach-overall-callout mb-3">
@@ -838,8 +808,177 @@
                         <p class="mb-0">{{ parsed_feedback.raw|linebreaksbr }}</p>
                     {% endif %}
                 </div>
+                {% else %}
+                <div class="card-body p-3" id="aiFeedbackBody">
+                    <p class="mb-0 text-muted small">No AI coaching feedback generated yet. Click <strong>Regenerate AI</strong> to run local Qwen3.5-4B Vision.</p>
+                </div>
+                {% endif %}
             </div>
         </div>
+        <script>
+            document.addEventListener('DOMContentLoaded', function() {
+                const card = document.getElementById('aiFeedbackCard');
+                const body = document.getElementById('aiFeedbackBody');
+                const badge = document.getElementById('aiFeedbackBadge');
+                const regenBtn = document.getElementById('regenerateFeedbackBtn');
+                if (!card || !body) return;
+                const url = card.getAttribute('data-feedback-url');
+                const regenUrl = card.getAttribute('data-regenerate-url');
+                let pollTimer = null;
+                let attempts = 0;
+
+                function makeEl(tag, cls, text) {
+                    const el = document.createElement(tag);
+                    if (cls) el.className = cls;
+                    if (text !== undefined && text !== null) el.textContent = String(text);
+                    return el;
+                }
+
+                function showSpinner(msg) {
+                    body.textContent = '';
+                    body.className = 'card-body p-4 text-center';
+                    const sp = makeEl('div', 'spinner-border text-primary mb-2');
+                    sp.setAttribute('role', 'status');
+                    sp.setAttribute('aria-hidden', 'true');
+                    body.appendChild(sp);
+                    body.appendChild(makeEl('div', 'small text-muted', msg));
+                    if (badge) {
+                        badge.className = 'badge bg-warning text-dark';
+                        badge.textContent = 'Generating...';
+                    }
+                    if (regenBtn) regenBtn.disabled = true;
+                }
+
+                function renderStructured(pf) {
+                    body.textContent = '';
+                    body.className = 'card-body p-3';
+                    if (badge) {
+                        badge.className = 'badge bg-light text-dark';
+                        badge.textContent = 'Qwen3.5-4B Vision';
+                    }
+                    if (regenBtn) regenBtn.disabled = false;
+                    if (!pf || !pf.is_structured) {
+                        body.appendChild(makeEl('p', 'mb-0', (pf && pf.raw) ? pf.raw : 'Coaching feedback unavailable.'));
+                        return;
+                    }
+                    if (pf.overall) {
+                        const callout = makeEl('div', 'coach-overall-callout mb-3');
+                        callout.appendChild(makeEl('div', 'small fw-bold text-uppercase text-success mb-1', 'Overall Assessment'));
+                        callout.appendChild(makeEl('p', 'mb-0', pf.overall));
+                        body.appendChild(callout);
+                    }
+                    if (Array.isArray(pf.phases) && pf.phases.length > 0) {
+                        const row = makeEl('div', 'row g-3 mb-3');
+                        pf.phases.forEach(p => {
+                            const col = makeEl('div', 'col-md-4');
+                            const box = makeEl('div', 'coach-phase-card phase-' + (p.key || 'hit'));
+                            box.appendChild(makeEl('div', 'fw-bold small text-uppercase mb-1', p.label || p.key || 'Phase'));
+                            box.appendChild(makeEl('p', 'small mb-0 text-secondary', p.text || ''));
+                            col.appendChild(box);
+                            row.appendChild(col);
+                        });
+                        body.appendChild(row);
+                    }
+                    const grid = makeEl('div', 'row g-3');
+                    const leftCol = makeEl('div', 'col-lg-5 d-flex flex-column gap-3');
+                    if (pf.footwork) {
+                        const fwBox = makeEl('div', 'p-3 bg-white border rounded h-100');
+                        fwBox.appendChild(makeEl('div', 'small fw-bold text-uppercase text-primary mb-1', 'Footwork & Court Positioning'));
+                        fwBox.appendChild(makeEl('p', 'small mb-0 text-secondary', pf.footwork));
+                        leftCol.appendChild(fwBox);
+                    }
+                    if (pf.drill) {
+                        const drillBox = makeEl('div', 'coach-drill-box');
+                        drillBox.appendChild(makeEl('div', 'small fw-bold text-uppercase text-success mb-1', 'Recommended Practice Drill'));
+                        drillBox.appendChild(makeEl('p', 'small mb-0', pf.drill));
+                        leftCol.appendChild(drillBox);
+                    }
+                    grid.appendChild(leftCol);
+                    if (Array.isArray(pf.adjustments) && pf.adjustments.length > 0) {
+                        const rightCol = makeEl('div', 'col-lg-7');
+                        rightCol.appendChild(makeEl('div', 'small fw-bold text-uppercase text-muted mb-2', 'Priority Key Adjustments'));
+                        const list = makeEl('div', 'd-flex flex-column gap-2');
+                        pf.adjustments.forEach((item, idx) => {
+                            const row = makeEl('div', 'coach-adj-item');
+                            row.appendChild(makeEl('span', 'coach-adj-num', String(idx + 1)));
+                            row.appendChild(makeEl('div', 'small', item));
+                            list.appendChild(row);
+                        });
+                        rightCol.appendChild(list);
+                        grid.appendChild(rightCol);
+                    }
+                    body.appendChild(grid);
+                }
+
+                function poll() {
+                    attempts += 1;
+                    fetch(url, { credentials: 'same-origin' })
+                        .then(r => r.ok ? r.json() : null)
+                        .then(data => {
+                            if (data && data.status === 'ready') {
+                                renderStructured(data.parsed_feedback || { is_structured: false, raw: data.ai_feedback });
+                                return;
+                            }
+                            if (data && (data.status === 'error' || data.status === 'skipped')) {
+                                body.textContent = '';
+                                body.className = 'card-body p-3';
+                                body.appendChild(makeEl('p', 'mb-0 text-muted', data.ai_feedback || 'Could not generate AI coaching feedback.'));
+                                if (badge) { badge.className = 'badge bg-secondary'; badge.textContent = 'Unavailable'; }
+                                if (regenBtn) regenBtn.disabled = false;
+                                return;
+                            }
+                            if (attempts < 45) {
+                                pollTimer = setTimeout(poll, 1500);
+                            } else {
+                                if (regenBtn) regenBtn.disabled = false;
+                            }
+                        })
+                        .catch(() => {
+                            if (attempts < 45) {
+                                pollTimer = setTimeout(poll, 2500);
+                            } else if (regenBtn) {
+                                regenBtn.disabled = false;
+                            }
+                        });
+                }
+
+                if (card.getAttribute('data-initial-status') === 'pending') {
+                    if (regenBtn) regenBtn.disabled = true;
+                    pollTimer = setTimeout(poll, 800);
+                }
+
+                if (regenBtn && regenUrl) {
+                    regenBtn.addEventListener('click', function() {
+                        if (pollTimer) clearTimeout(pollTimer);
+                        attempts = 0;
+                        showSpinner('Regenerating local Qwen3.5-4B Vision coaching feedback...');
+                        fetch(regenUrl, {
+                            method: 'POST',
+                            credentials: 'same-origin',
+                            headers: { 'X-CSRFToken': getCsrfToken() },
+                        })
+                        .then(r => r.json().then(d => ({ ok: r.ok, data: d })))
+                        .then(({ ok, data }) => {
+                            if (!ok) {
+                                body.textContent = '';
+                                body.className = 'card-body p-3';
+                                body.appendChild(makeEl('p', 'mb-0 text-danger small', (data && data.message) || 'Could not regenerate feedback.'));
+                                if (badge) { badge.className = 'badge bg-secondary'; badge.textContent = 'Unavailable'; }
+                                regenBtn.disabled = false;
+                                return;
+                            }
+                            pollTimer = setTimeout(poll, 800);
+                        })
+                        .catch(() => {
+                            body.textContent = '';
+                            body.className = 'card-body p-3';
+                            body.appendChild(makeEl('p', 'mb-0 text-danger small', 'Network error regenerating coaching feedback.'));
+                            regenBtn.disabled = false;
+                        });
+                    });
+                }
+            });
+        </script>
         {% endif %}
         {% if analysis.shot_type == 'game_analysis' or analysis.enable_3d_court_world or analysis.analysis_summary.court_world_3d %}
         <!-- RallyLens-Inspired Post-Match Court & Interactive Partial-Court Calibration Panel -->
@@ -961,61 +1100,75 @@
         return match ? decodeURIComponent(match[1]) : '';
     }
 </script>
-{% if is_running or not analysis.is_analyzed %}
 <script>
     $(document).ready(function() {
         const analysisId = {{ analysis.id }};
         let progressInterval;
-        
-        // Start analysis function
-        function startAnalysis() {
-            // Show progress UI immediately and hide start card
+
+        function startAnalysisWithPayload(payloadObj) {
+            // Clear stale refresh flag so re-analysis reloads once on completion
+            localStorage.removeItem('analysis_' + analysisId + '_refreshed');
             $('#analysisProgress').show();
             $('#startAnalysisCard').hide();
-            
-            // Reset progress to 0
+
             const progressBar = $('.progress-bar');
             progressBar.css('width', '0%');
             progressBar.text('0%');
             $('#statusMessage').text('Starting analysis...');
-
-            const enable3dToggle = $('#enable3dCourtToggle');
-            const regionGroup = $('#startCourtRegionGroup');
-            if (enable3dToggle.length && regionGroup.length) {
-                enable3dToggle.on('change', function() {
-                    regionGroup.toggle(this.checked);
-                });
-            }
 
             $.ajax({
                 url: "{% url 'analyzer:start_analysis' analysis.id %}",
                 type: "POST",
                 headers: { "X-CSRFToken": getCsrfToken() },
                 contentType: "application/json",
-                data: JSON.stringify({
-                    enable_3d_court_world: enable3dToggle.length ? enable3dToggle.is(':checked') : false,
-                    court_region: $('#startCourtRegionSelect').length ? $('#startCourtRegionSelect').val() : 'full',
-                    dominant_hand: $('#startDominantHandSelect').length ? $('#startDominantHandSelect').val() : 'right'
-                }),
+                data: JSON.stringify(payloadObj),
                 success: function(data) {
                     if (data.status === 'started' || data.status === 'running') {
-                        // Start progress polling
                         startProgressPolling();
                     } else {
                         alert('Error: ' + data.message);
-                        // If error, revert UI
                         $('#analysisProgress').hide();
                         $('#startAnalysisCard').show();
                     }
                 },
                 error: function() {
                     alert('Error starting analysis. Please try again.');
-                    // If error, revert UI
                     $('#analysisProgress').hide();
                     $('#startAnalysisCard').show();
                 }
             });
         }
+
+        // Initial start analysis handler
+        function startAnalysis() {
+            const enable3dToggle = $('#enable3dCourtToggle');
+            startAnalysisWithPayload({
+                enable_3d_court_world: enable3dToggle.length ? enable3dToggle.is(':checked') : false,
+                court_region: $('#startCourtRegionSelect').length ? $('#startCourtRegionSelect').val() : 'full',
+                dominant_hand: $('#startDominantHandSelect').length ? $('#startDominantHandSelect').val() : 'right'
+            });
+        }
+
+        $('#enable3dCourtToggle').on('change', function() {
+            $('#startCourtRegionGroup').toggle(this.checked);
+        });
+        $('#reanalyzeCourtToggle').on('change', function() {
+            $('#reanalyzeCourtRegionGroup').toggle(this.checked);
+        });
+        $('#confirmReanalyzeBtn').on('click', function() {
+            const modalEl = document.getElementById('reanalyzeModal');
+            if (modalEl && typeof bootstrap !== 'undefined') {
+                const inst = bootstrap.Modal.getInstance(modalEl);
+                if (inst) inst.hide();
+            }
+            const toggle3d = $('#reanalyzeCourtToggle');
+            startAnalysisWithPayload({
+                shot_type: $('#reanalyzeShotType').val(),
+                dominant_hand: $('#reanalyzeDominantHand').val(),
+                enable_3d_court_world: toggle3d.length ? toggle3d.is(':checked') : false,
+                court_region: $('#reanalyzeCourtRegion').val() || 'full'
+            });
+        });
         
         // Stop analysis function
         function stopAnalysis() {
@@ -1113,7 +1266,6 @@
         {% endif %}
     });
 </script>
-{% endif %}
 
 {% if analysis.is_analyzed and analysis.output_video %}
 {% if overlay_telemetry %}{{ overlay_telemetry|json_script:"overlay-telemetry-json" }}{% endif %}

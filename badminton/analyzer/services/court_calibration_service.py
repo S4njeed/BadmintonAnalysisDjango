@@ -385,11 +385,17 @@ def detect_white_line_court(frame: np.ndarray) -> Dict:
         maxLineGap=25,
     )
 
-    if raw_lines is not None and len(raw_lines) >= 4:
+    lines_arr = (
+        np.asarray(raw_lines, dtype=np.float64).reshape(-1, 4)
+        if raw_lines is not None and np.size(raw_lines) >= 4
+        else np.empty((0, 4), dtype=np.float64)
+    )
+
+    if len(lines_arr) >= 4:
         horiz_segs: List[Tuple[float, float, float, float]] = []
         vert_segs: List[Tuple[float, float, float, float]] = []
-        for entry in raw_lines:
-            x1, y1, x2, y2 = map(float, entry[0])
+        for x1, y1, x2, y2 in lines_arr:
+            x1, y1, x2, y2 = float(x1), float(y1), float(x2), float(y2)
             ang = abs(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
             if ang <= 30.0 or ang >= 150.0:
                 horiz_segs.append((x1, y1, x2, y2))

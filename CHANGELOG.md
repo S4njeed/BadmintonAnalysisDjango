@@ -10,6 +10,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.6.0] - 2026-12-24
+
+### Added
+- **Django Admin upgrade (`admin.py`):** Registered `AnalysisJob` (`AnalysisJobAdmin`) and expanded `VideoAnalysisAdmin` with `user`, `dominant_hand`, `enable_3d_court_world`, `court_region`, `video_sha256`, filters, search, and `list_select_related`.
+- **In-place Re-Analyze & Regenerate AI (`views.py`, `urls.py`, `analysis_detail.html`):** Added a `#reanalyzeModal` (switching `shot_type`, `dominant_hand`, and 3D Court World without re-uploading), POST-only `/regenerate-feedback/<id>/` with rate limiting and XSS-safe polling, and always-ready progress polling on the detail page.
+- **Coaching Report Export (`views.py`, `urls.py`, `print_report.html`):** Added `/export-report/<id>/?format=json` (clean downloadable JSON omitting bulky `overlay_telemetry` frames) and `?format=print` (printable HTML/PDF report view).
+- **History Filtering & Pagination (`views.py`, `history.html`):** Added `?shot_type=` filter pills, `Paginator` (15 per page), and Dominant Hand / Hit Elbow / Launch Speed columns.
+- **Tests:** Added `AdminUiAndReportToolsTests` in `test_upgrades.py`.
+
+### Changed
+- **Home & Upload copy (`index.html`, `upload.html`):** Fixed stray `<a>` tag on the home page, updated copy to reflect RallyLens, Dominant Hand (Right/Left/Auto-Detect), InstantHMR v1.1 + TrackNetV6, Progress Trends, and Side-by-Side Comparison, and updated supported upload formats to `MP4, MOV, AVI, MKV, WEBM`.
+
+### Fixed
+- **OpenCV 4.11+ `cv2.HoughLinesP()` CI crash (`court_calibration_service.py`):** Reshaped `HoughLinesP()` output with `.reshape(-1, 4)` instead of indexing `entry[0]`, fixing `TypeError: 'numpy.int32' object is not iterable` when OpenCV returns 2D `(N, 4)` arrays on GitHub Actions (`ubuntu-latest`). Added regression test `test_detect_white_line_court_handles_2d_hough_output`.
+
+---
+
 ## [2.5.2] - 2026-12-24
 
 ### Fixed
@@ -278,7 +295,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.2...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.2...v2.6.0
 [2.5.2]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.1...v2.5.2
 [2.5.1]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.4.0...v2.5.0
