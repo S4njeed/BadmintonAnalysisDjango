@@ -200,30 +200,26 @@ CI runs automatically via [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 </div>
 
 ```mermaid
-%%{init: {'theme': 'neutral', 'flowchart': {'curve': 'basis', 'nodeSpacing': 32, 'rankSpacing': 42}}}%%
-flowchart TB
-    subgraph Client["1. Browser Client"]
-        direction LR
-        Upload("Upload Form & Shot Mode Setup")
-        Dashboard("Review Dashboard: Plyr, Canvas Overlay & BWF Rally Map")
-    end
+flowchart TD
+    Upload["`Upload & Setup
+30 Modes · Hand · Court`"]
+    Web["`Django 5 Web
+Auth · IDOR · Range`"]
+    Worker["`AnalysisJob Queue
+Bounded Workers`"]
 
-    subgraph Core["2. Django 5 Core"]
-        direction LR
-        Web("Web Layer: Auth, IDOR, CSRF, CSP, 30 Shot Modes & HTTP 206 Range")
-        Worker("Job Layer: AnalysisJob Queue & Bounded Executors")
-    end
+    subgraph Pipeline["Single-Pass Vision & Physics Pipeline"]
+        Decode["`Video Decode
+Single-Pass · H.264`"]
+        Pose["`3D Pose
+RF-DETR + InstantHMR`"]
+        Shuttle["`Shuttle Tracker
+TrackNetV6 + RF-DETR`"]
+        Court["`3D Court World
+solvePnP Homography`"]
+        Physics["`Physics & Rally
+Kalman · RANSAC`"]
 
-    subgraph Pipeline["3. Single-Pass Vision & Physics Pipeline"]
-        direction TB
-        Decode("Single-Pass Decode (cap.grab + H.264 Stream Copy)")
-        subgraph Models["Parallel Analysis Stages"]
-            direction LR
-            Pose("3D Pose: RF-DETR Nano -> InstantHMR v1.1 ONNX")
-            Shuttle("Shuttle: TrackNetV6 + RF-DETR Nano Fallback")
-            Court("3D Court: White-Line / 4-Point solvePnP IPPE")
-        end
-        Physics("Physics Synthesis: Kalman + RANSAC · O(n log n) Rally Segmentation")
         Decode --> Pose
         Decode --> Shuttle
         Decode --> Court
@@ -232,39 +228,28 @@ flowchart TB
         Court --> Physics
     end
 
-    subgraph Persistence["4. Storage & Async AI Coaching"]
-        direction LR
-        DB[("SQLite DB (VideoAnalysis · AnalysisJob)")]
-        Media[("Media Store (SHA-256 H.264 & Keyframes)")]
-        Coach(["Local Qwen3.5-4B Vision (llama-server / Ollama)"])
+    subgraph Storage["Persistence & Async AI Coaching"]
+        DB[("`SQLite DB
+Analysis & Jobs`")]
+        Media[("`Media Store
+SHA-256 · Keyframes`")]
+        Coach(["`Local AI Coach
+Qwen3.5-4B Vision`"])
     end
 
+    Dashboard["`Post-Match Dashboard
+Canvas · Court · Trends`"]
+
     Upload --> Web
-    Web --> DB
-    Web --> Media
     Web --> Worker
     Worker --> Decode
-    Decode --> Media
     Physics --> DB
-    Worker -.->|async| Coach
-    Media -.->|3 keyframes| Coach
-    Coach -.->|structured report| DB
-    DB -.->|poll| Dashboard
-    Media -.->|HTTP 206| Dashboard
-
-    style Client fill:none,stroke:#64748b,stroke-dasharray:4 4
-    style Core fill:none,stroke:#64748b,stroke-dasharray:4 4
-    style Pipeline fill:none,stroke:#64748b,stroke-dasharray:4 4
-    style Models fill:none,stroke:#94a3b8,stroke-dasharray:2 2
-    style Persistence fill:none,stroke:#64748b,stroke-dasharray:4 4
-
-    classDef surface fill:#f8fafc,stroke:#94a3b8,stroke-width:1px,color:#0f172a
-    classDef accent fill:#f0fdfa,stroke:#44655F,stroke-width:2px,color:#0f172a
-    classDef store fill:#f1f5f9,stroke:#475569,stroke-width:1.5px,color:#0f172a
-
-    class Upload,Dashboard,Web,Worker,Decode,Pose,Shuttle,Court surface
-    class Physics,Coach accent
-    class DB,Media store
+    Decode --> Media
+    DB -.->|metrics| Coach
+    Media -.->|keyframes| Coach
+    DB --> Dashboard
+    Media -->|HTTP 206| Dashboard
+    Coach -.->|async report| Dashboard
 ```
 
 <div align="center">
