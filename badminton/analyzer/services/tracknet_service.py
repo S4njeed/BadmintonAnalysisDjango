@@ -252,6 +252,76 @@ class TrackNetV6Tracker:
             return False
         return corr < max_corr
 
+    def get_bg_gray_small(self) -> Optional[np.ndarray]:
+        """Return cached (288x512) grayscale median background frame if prepared."""
+        bg = self.median_bg_bgr
+        if bg is None or bg.size == 0:
+            return None
+        cache_attr = getattr(self, '_bg_gray_small_cache', None)
+        if cache_attr is not None and cache_attr[0] == id(bg):
+            return cache_attr[1]
+        bg_gray = cv2.cvtColor(self.downscale_bgr(bg), cv2.COLOR_BGR2GRAY)
+        self._bg_gray_small_cache = (id(bg), bg_gray)
+        return bg_gray
+
+    def is_not_static_bg_small(
+        self,
+        curr_gray: Optional[np.ndarray],
+        ref_gray: Optional[np.ndarray],
+        bg_gray: Optional[np.ndarray],
+        box: np.ndarray,
+        orig_w: int,
+        orig_h: int,
+        min_bg_diff: float = 10.0,
+        min_frame_diff: float = 8.0,
+        prev_box: Optional[np.ndarray] = None,
+        max_move_px: float = 2.5,
+    ) -> bool:
+        """
+        Lightweight static-background rejection for 3-frame temporal TrackNetV6
+        detections. Avoids discarding real slow/high-arc shuttle flights whose local
+        background texture looks similar across adjacent frames.
+        """
+        if curr_gray is None or orig_w <= 0 or orig_h <= 0 or box is None or len(box) < 4:
+            return True
+        scale_x = self.INPUT_WIDTH / float(orig_w)
+        scale_y = self.INPUT_HEIGHT / float(orig_h)
+        cx_s = ((float(box[0]) + float(box[2])) * 0.5) * scale_x
+        cy_s = ((float(box[1]) + float(box[3])) * 0.5) * scale_y
+
+        # Smooth center displacement in 512x288 space proves non-static object
+        if prev_box is not None and len(prev_box) >= 4:
+            px_s = ((float(prev_box[0]) + float(prev_box[2])) * 0.5) * scale_x
+            py_s = ((float(prev_box[1]) + float(prev_box[3])) * 0.5) * scale_y
+            if math.hypot(cx_s - px_s, cy_s - py_s) >= max_move_px:
+                return True
+
+        px = int(round(cx_s))
+        py = int(round(cy_s))
+        half = 4
+        x1 = max(0, px - half)
+        y1 = max(0, py - half)
+        x2 = min(self.INPUT_WIDTH, px + half + 1)
+        y2 = min(self.INPUT_HEIGHT, py + half + 1)
+        if x2 <= x1 + 2 or y2 <= y1 + 2:
+            return False
+
+        curr_patch = curr_gray[y1:y2, x1:x2].astype(np.float32)
+        if bg_gray is not None and bg_gray.shape == curr_gray.shape:
+            bg_patch = bg_gray[y1:y2, x1:x2].astype(np.float32)
+            if float(np.abs(curr_patch - bg_patch).max()) >= min_bg_diff:
+                return True
+
+        if ref_gray is not None and ref_gray.shape == curr_gray.shape:
+            ref_patch = ref_gray[y1:y2, x1:x2].astype(np.float32)
+            if float(np.abs(curr_patch - ref_patch).max()) >= min_frame_diff:
+                return True
+            if self.is_moving_patch_small(curr_gray, ref_gray, box, orig_w, orig_h, max_corr=0.90):
+                return True
+            return False
+
+        return True
+
     def update_prev_frame(self, frame: np.ndarray) -> None:
         """Store downscaled grayscale frame and update reference frame (~33 ms ago)."""
         if frame is not None and frame.size > 0:

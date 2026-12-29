@@ -691,17 +691,35 @@ def detect_rally_strokes(
     if len(smoothed_traj) < 4:
         return empty
 
+    # Trim tiny post-rally walk-off tail separated by a dead gap >= 0.70s
+    traj = list(smoothed_traj)
+    while len(traj) >= 8:
+        trimmed = False
+        for split_i in range(len(traj) - 1, max(1, len(traj) - 6), -1):
+            dt_tail = float(traj[split_i]["timestamp"]) - float(traj[split_i - 1]["timestamp"])
+            tail_len = len(traj) - split_i
+            tail_span = float(traj[-1]["timestamp"]) - float(traj[split_i]["timestamp"])
+            if dt_tail >= 0.70 and (tail_len <= 5 or tail_span < 0.25):
+                traj = traj[:split_i]
+                trimmed = True
+                break
+        if not trimmed:
+            break
+    if len(traj) < 4:
+        return empty
+
     eff_fps = max(1.0, float(fps))
     max_gap = max(12, int(round(0.9 * eff_fps)))
-    window_sec = 0.18
+    window_sec = 0.16
+    is_long_rally = len(traj) > 15
     candidates: List[Dict[str, Any]] = []
 
-    # Pass 1: Continuous trajectory reversals
-    for idx in range(1, len(smoothed_traj) - 1):
-        cand = smoothed_traj[idx]
+    # Pass 1: Continuous peak-impulse trajectory reversals
+    for idx in range(1, len(traj) - 1):
+        cand = traj[idx]
         t_c = float(cand["timestamp"])
-        in_pts = [p for p in smoothed_traj[:idx] if 0.0 < (t_c - float(p["timestamp"])) <= window_sec]
-        out_pts = [p for p in smoothed_traj[idx + 1 :] if 0.0 < (float(p["timestamp"]) - t_c) <= window_sec]
+        in_pts = [p for p in traj[:idx] if 0.0 < (t_c - float(p["timestamp"])) <= window_sec]
+        out_pts = [p for p in traj[idx + 1 :] if 0.0 < (float(p["timestamp"]) - t_c) <= window_sec]
         if not in_pts or not out_pts:
             continue
 
@@ -722,13 +740,27 @@ def detect_rally_strokes(
         if in_speed < 25.0 and out_speed < 100.0:
             continue
 
+        dv = v_out - v_in
+        dv_mag = float(np.linalg.norm(dv))
         cos_dir = float(np.clip(np.dot(v_in, v_out) / max(1e-6, in_speed * out_speed), -1.0, 1.0))
         dir_change_deg = float(np.degrees(np.arccos(cos_dir)))
         speed_ratio = out_speed / max(in_speed, 25.0)
-        if dir_change_deg < 28.0 and speed_ratio < 1.75:
+
+        # Teleportation / tracker-reset guard (e.g., sudden jump followed by near-zero speed)
+        if in_speed > 3200.0 and speed_ratio < 0.15:
             continue
 
-        # Gravity-apex guard: reject parabolic upward->downward peaks far above both players
+        # End-of-rally floor bounce guard: require meaningful exit speed & sustained flight on long clips
+        if out_speed < 200.0:
+            continue
+        if is_long_rally and out_speed < 600.0:
+            sustained_out = [p for p in traj[idx + 1 :] if 0.0 < (float(p["timestamp"]) - t_c) <= 0.40]
+            if len(sustained_out) < 2 or (float(sustained_out[-1]["timestamp"]) - t_c) < 0.08:
+                continue
+
+        # Physics gravity-apex guard: reject passive parabolic upward->downward crests (works even without player boxes)
+        if float(v_in[1]) <= 40.0 and float(v_out[1]) > 0.0 and out_speed < 460.0 and speed_ratio < 1.65 and abs(float(dv[0])) < 260.0:
+            continue
         if player_tracks and float(v_in[1]) < -50.0 and float(v_out[1]) > 50.0 and speed_ratio < 1.35:
             min_dist = _min_player_reach_distance(
                 float(cand["x"]),
@@ -740,7 +772,13 @@ def detect_rally_strokes(
             if min_dist is not None and min_dist > 230.0:
                 continue
 
-        score = (dir_change_deg / 180.0) * 0.70 + min(2.0, max(0.0, speed_ratio - 1.0)) * 0.30
+        is_upward_hit = float(v_in[1]) > 20.0 and float(v_out[1]) < -40.0 and dv_mag > 250.0
+        is_power_hit = dv_mag >= 420.0 and (dir_change_deg >= 28.0 or speed_ratio >= 1.75)
+        is_soft_hit = dir_change_deg >= 55.0 and out_speed >= 220.0
+        if not (is_upward_hit or is_power_hit or is_soft_hit):
+            continue
+
+        score = dv_mag / 1000.0 + (dir_change_deg / 180.0) * 0.80 + (0.40 if is_upward_hit else 0.0)
         attack_angle_deg = math.degrees(math.atan2(float(v_out[1]), max(1e-3, abs(float(v_out[0])))))
         candidates.append({
             "traj_idx": idx,
@@ -754,18 +792,18 @@ def detect_rally_strokes(
             "score": float(score),
         })
 
-    # Pass 2: Occlusion-bridged reversals across brief tracking dropouts (0.14s < dt <= 0.65s)
-    for idx in range(1, len(smoothed_traj) - 2):
-        p_a = smoothed_traj[idx]
-        p_b = smoothed_traj[idx + 1]
+    # Pass 2: Occlusion-bridged reversals across brief tracking dropouts (0.14s < dt <= 0.55s)
+    for idx in range(1, len(traj) - 2):
+        p_a = traj[idx]
+        p_b = traj[idx + 1]
         t_a = float(p_a["timestamp"])
         t_b = float(p_b["timestamp"])
         dt_gap = t_b - t_a
-        if not (0.14 < dt_gap <= 0.65):
+        if not (0.14 < dt_gap <= 0.55):
             continue
 
-        in_seg = [p for p in smoothed_traj[: idx + 1] if 0.0 <= (t_a - float(p["timestamp"])) <= 0.30]
-        out_seg = [p for p in smoothed_traj[idx + 1 :] if 0.0 <= (float(p["timestamp"]) - t_b) <= 0.30]
+        in_seg = [p for p in traj[: idx + 1] if 0.0 <= (t_a - float(p["timestamp"])) <= 0.28]
+        out_seg = [p for p in traj[idx + 1 :] if 0.0 <= (float(p["timestamp"]) - t_b) <= 0.28]
         if len(in_seg) < 2 or len(out_seg) < 2:
             continue
 
@@ -783,12 +821,19 @@ def detect_rally_strokes(
 
         in_speed = float(np.linalg.norm(v_in))
         out_speed = float(np.linalg.norm(v_out))
-        if in_speed < 40.0 or out_speed < 80.0:
+        if in_speed < 40.0 or out_speed < 200.0:
             continue
 
+        dv = v_out - v_in
+        dv_mag = float(np.linalg.norm(dv))
         cos_dir = float(np.clip(np.dot(v_in, v_out) / max(1e-6, in_speed * out_speed), -1.0, 1.0))
         dir_change_deg = float(np.degrees(np.arccos(cos_dir)))
+        speed_ratio = out_speed / max(in_speed, 25.0)
         if dir_change_deg < 45.0:
+            continue
+
+        # Same physics gravity-apex guard on bridged arcs
+        if float(v_in[1]) <= 40.0 and float(v_out[1]) > 0.0 and out_speed < 460.0 and speed_ratio < 1.65 and abs(float(dv[0])) < 260.0:
             continue
 
         vy_diff = float(v_in[1] - v_out[1])
@@ -815,8 +860,7 @@ def detect_rally_strokes(
             if min_dist is not None and min_dist > 230.0:
                 continue
 
-        speed_ratio = out_speed / max(in_speed, 25.0)
-        score = (dir_change_deg / 180.0) * 0.70 + min(2.0, max(0.0, speed_ratio - 1.0)) * 0.30
+        score = (dv_mag / 1000.0 + (dir_change_deg / 180.0) * 0.80 + (0.40 if is_upward_return else 0.0)) * 0.92
         attack_angle_deg = math.degrees(math.atan2(float(v_out[1]), max(1e-3, abs(float(v_out[0])))))
         candidates.append({
             "traj_idx": idx,
@@ -827,13 +871,13 @@ def detect_rally_strokes(
             "direction_change_deg": round(dir_change_deg, 1),
             "post_speed_px_s": round(out_speed, 1),
             "attack_angle_deg": round(attack_angle_deg, 1),
-            "score": float(score) * 0.92,
+            "score": float(score),
         })
 
     if not candidates:
         return empty
 
-    # Greedy NMS by min_gap_sec keeping highest-score peaks
+    # Greedy NMS by min_gap_sec keeping highest-impulse peaks
     candidates.sort(key=lambda c: c["score"], reverse=True)
     kept: List[Dict[str, Any]] = []
     for c in candidates:
@@ -842,10 +886,10 @@ def detect_rally_strokes(
     kept.sort(key=lambda c: (c["timestamp"], c["frame_idx"]))
 
     # Opening serve anchoring: when the first tracked flight starts well before the first reversal
-    p0 = smoothed_traj[0]
+    p0 = traj[0]
     t0 = float(p0["timestamp"])
-    if kept and (float(kept[0]["timestamp"]) - t0) >= 0.18:
-        init_seg = [p for p in smoothed_traj if 0.0 <= (float(p["timestamp"]) - t0) <= 0.28]
+    if kept and (float(kept[0]["timestamp"]) - t0) >= 0.20:
+        init_seg = [p for p in traj if 0.0 <= (float(p["timestamp"]) - t0) <= 0.28]
         if len(init_seg) >= 2:
             dt0 = max(1e-3, float(init_seg[-1]["timestamp"]) - t0)
             v0 = np.array([
@@ -867,7 +911,7 @@ def detect_rally_strokes(
                     sx_anc = 0.5 * (server_box[0] + server_box[2])
                     sy_anc = 0.5 * (server_box[1] + server_box[3])
                     dist_srv = math.hypot(float(p0["x"]) - sx_anc, float(p0["y"]) - sy_anc)
-                    lead_s = min(0.45, dist_srv / max(220.0, spd0)) if dist_srv > 60.0 else 0.0
+                    lead_s = min(0.35, dist_srv / max(220.0, spd0)) if dist_srv > 60.0 else 0.0
                 else:
                     sx_anc, sy_anc = float(p0["x"]), float(p0["y"])
                     lead_s = 0.0

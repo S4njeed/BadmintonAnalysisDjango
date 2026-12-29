@@ -1934,5 +1934,43 @@ class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
         self.assertEqual(s2["player_role"], "near")
         self.assertGreaterEqual(s2["timestamp"], 1.96)
         self.assertLessEqual(s2["timestamp"], 2.32)
-        # No false mid-air apex stroke around t=2.90..3.10s
+        # No false mid-air apex stroke around t=2.90..3.10s (with OR without player_tracks!)
         self.assertFalse(any(2.90 <= st["timestamp"] <= 3.10 for st in rally["strokes"]))
+        rally_no_tracks = detect_rally_strokes(traj, player_tracks=None, court_world=None, fps=25.0, min_gap_sec=0.28)
+        self.assertFalse(any(2.90 <= st["timestamp"] <= 3.10 for st in rally_no_tracks["strokes"]))
+
+        # Trailing post-rally walk-off fragment after a >= 0.70s dead gap must be trimmed
+        traj_with_tail = list(traj) + [
+            {"frame_idx": 110, "timestamp": 4.40, "x": 1200.0, "y": 300.0, "vx": 0.0, "vy": -300.0, "speed_px_s": 300.0},
+            {"frame_idx": 111, "timestamp": 4.44, "x": 1210.0, "y": 290.0, "vx": 250.0, "vy": -250.0, "speed_px_s": 353.0},
+        ]
+        rally_trimmed = detect_rally_strokes(traj_with_tail, player_tracks=tracks, court_world=cw, fps=25.0, min_gap_sec=0.28)
+        self.assertFalse(any(st["timestamp"] >= 4.0 for st in rally_trimmed["strokes"]))
+
+    def test_tracknet_static_bg_gate_preserves_slow_shuttle_and_rejects_static_fp(self):
+        from analyzer.services.tracknet_service import TrackNetV6Tracker
+
+        tn = TrackNetV6Tracker.__new__(TrackNetV6Tracker)
+        tn.INPUT_WIDTH = 512
+        tn.INPUT_HEIGHT = 288
+        tn.median_bg_bgr = None
+
+        # Textured background with a stationary wall mark identical in bg, ref, and curr
+        rng = np.random.default_rng(42)
+        bg = rng.integers(80, 120, size=(288, 512), dtype=np.uint8)
+        ref = bg.copy()
+        curr = bg.copy()
+        # Static FP box at (200, 100) — identical to bg and ref
+        static_box = np.array([190, 90, 210, 110], dtype=np.float32)
+        self.assertFalse(tn.is_not_static_bg_small(curr, ref, bg, static_box, 512, 288))
+
+        # Bright slow shuttle moving 3 px from (300, 140) to (303, 140) against identical background
+        curr_s = bg.copy()
+        curr_s[138:143, 301:306] = 240
+        prev_shuttle_box = np.array([292, 132, 308, 148], dtype=np.float32)
+        curr_shuttle_box = np.array([295, 132, 311, 148], dtype=np.float32)
+        self.assertTrue(
+            tn.is_not_static_bg_small(curr_s, ref, bg, curr_shuttle_box, 512, 288, prev_box=prev_shuttle_box)
+        )
+        # Even without prev_box, bright shuttle differs from bg_gray
+        self.assertTrue(tn.is_not_static_bg_small(curr_s, ref, bg, curr_shuttle_box, 512, 288))

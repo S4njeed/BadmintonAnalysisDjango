@@ -10,6 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.13.1] - 2026-12-29
+
+### Fixed
+- **Over-aggressive TrackNetV6 motion gate (`tracknet_service.py`, `badminton_pose_estimator.py`):** Added `TrackNetV6Tracker.is_not_static_bg_small()` and `get_bg_gray_small()` for batched 3-frame temporal TrackNetV6 detections (keeping the strict `max_corr=0.72` NCC gate for single-frame RF-DETR Nano detections). Previously, `max_corr=0.72` discarded `634 / 949` (`66.8%`) of real shuttlecock detections during Analysis #19.
+- **Physics-based rally stroke detection & exact impact timing (`shuttle_trajectory_service.py`):** Added always-active parabolic gravity-apex rejection (Pass 1 & Pass 2), impulse-magnitude (`||v_out - v_in||`) peak scoring for sharper impact frame selection, sustained-flight/terminal-bounce filtering, teleportation guards, and post-rally walk-off tail trimming.
+- **Tests:** Added `test_tracknet_static_bg_gate_preserves_slow_shuttle_and_rejects_static_fp` and expanded apex/tail-trim assertions (`92 / 92` tests passing).
+
+---
+
 ## [2.13.0] - 2026-12-29
 
 ### Added

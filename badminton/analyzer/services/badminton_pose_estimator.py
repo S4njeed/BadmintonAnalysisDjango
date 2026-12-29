@@ -671,16 +671,29 @@ class BadmintonVideoTracker:
         history_warmed = use_small_gray or (len(self.tracknet_tracker.gray_history) >= self.tracknet_tracker.temporal_lag)
         h_f, w_f = frame.shape[:2]
 
-        # 1. Primary: TrackNetV6 (either precomputed batched stride-3 box or online single-frame)
+        # 1. Primary: TrackNetV6 (either precomputed batched stride-2 box or online single-frame)
         if use_precomputed_tracknet:
             if precomputed_tracknet_box is not None:
-                is_moving = (
-                    self.tracknet_tracker.is_moving_patch_small(curr_gray_small, ref_gray_small, precomputed_tracknet_box, w_f, h_f)
-                    if use_small_gray
-                    else ((not history_warmed) or self.tracknet_tracker.is_moving_patch(frame, precomputed_tracknet_box, min_diff=10.0))
-                )
+                if use_small_gray and hasattr(self.tracknet_tracker, 'is_not_static_bg_small'):
+                    bg_gray_small = self.tracknet_tracker.get_bg_gray_small() if hasattr(self.tracknet_tracker, 'get_bg_gray_small') else None
+                    is_moving = self.tracknet_tracker.is_not_static_bg_small(
+                        curr_gray_small,
+                        ref_gray_small,
+                        bg_gray_small,
+                        precomputed_tracknet_box,
+                        w_f,
+                        h_f,
+                        prev_box=getattr(self, '_last_tn_accepted_box', None),
+                    )
+                else:
+                    is_moving = (
+                        self.tracknet_tracker.is_moving_patch_small(curr_gray_small, ref_gray_small, precomputed_tracknet_box, w_f, h_f)
+                        if use_small_gray
+                        else ((not history_warmed) or self.tracknet_tracker.is_moving_patch(frame, precomputed_tracknet_box, min_diff=10.0))
+                    )
                 if is_moving:
                     self._shuttle_miss_count = 0
+                    self._last_tn_accepted_box = precomputed_tracknet_box.copy()
                     result_box = self._record_shuttle_point(precomputed_tracknet_box, frame_idx)
                 else:
                     self._shuttle_miss_count += 1
