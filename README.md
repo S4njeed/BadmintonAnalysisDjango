@@ -1,86 +1,92 @@
-# Badminton Technique Analyzer
+<div align="center">
 
-A Django web application for 3D badminton biomechanics, shuttlecock trajectory tracking, optional BWF court calibration, and local multimodal AI coaching.
+<h1>🏸 KineticPoseAI</h1>
 
-> Full version history (`v0.1.0` → `v2.10.0`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
+<p><strong>Badminton Technique &amp; Match Analytics Platform</strong></p>
 
----
+<p>
+  <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" />
+  <img src="https://img.shields.io/badge/Django-5-092E20?style=flat-square&logo=django&logoColor=white" alt="Django 5" />
+  <img src="https://img.shields.io/badge/PyTorch_%7C_ONNX-CUDA-EE4C2C?style=flat-square&logo=pytorch&logoColor=white" alt="PyTorch and ONNX" />
+  <a href="https://github.com/S4njeed/BadmintonAnalysisDjango/actions/workflows/ci.yml">
+    <img src="https://github.com/S4njeed/BadmintonAnalysisDjango/actions/workflows/ci.yml/badge.svg" alt="CI Status" />
+  </a>
+  <img src="https://img.shields.io/badge/Release-v2.13.3-0f766e?style=flat-square" alt="Release v2.13.3" />
+</p>
 
-## Current Architecture & Key Capabilities
-
-- **3D Pose & Footwork (`InstantHMR v1.1`):** GPU ONNX Runtime (`instanthmr-small-fit1.onnx` + `mhr-body.onnx`) producing camera-angle-invariant 3D elbow/shoulder/knee angles, stance width, hip-shoulder separation, contact height above head, and heel lift with a 1-Euro causal filter, `pose_stride=2` + exact keyframe refinement, and **Right-Handed / Left-Handed / Auto-Detect** dominant-hand support.
-- **Apache-2.0 Person & Shuttle Fallback Detection (`RF-DETR Nano`):** Completely replaces AGPL-3.0 YOLO (`ultralytics`) with `rfdetr 1.13.2`:
-  - `rf-detr-nano.pth` (COCO `person`, `detector_stride=30`) feeding `InstantHMR v1.1`.
-  - Fine-tuned `rfdetr-nano-shuttlecock.pth` (auto-detected `resolution=640`, `conf >= 0.55`) invoked on TrackNet misses (including every miss while a shuttle track is active).
-- **Multi-Environment Shuttlecock Tracking (`TrackNetV6` + Physics Gating):**
-  - Retrained `TrackNetBeta.pt` (Conv+BN fused, batched stride-2 `detect_batch()`, dual-threshold hysteresis `0.50 → 0.32` inside a velocity-predicted corridor) trained across professional BWF arenas (`RacketVision`, `BilltheTsar 007/008/501–503`), sports halls (`BilltheTsar 004–006`, rectilinear 16:9 `Badminton360`), and hard-negative crops.
-  - 6-state 2D Kalman filter, piecewise parabolic RANSAC smoothing, wrist-proximity hit detection, **flight-speed gating (`>= 250 px/s`, `>= 8 px`)**, and **launch speed (km/h) & attack angle (°)** estimation (3D court scale with torso-scale fallback).
-- **Progress Tracking & Side-by-Side Comparison:** `/progress/` offline-safe `<canvas>` trends dashboard (filtered by shot type) and `/compare/?a=<id>&b=<id>` synchronized dual-video comparison with head-to-head metric deltas.
-- **Persistent Jobs & Async AI Coaching:** DB-backed `AnalysisJob` tracking (`0006_analysisjob.py`) surviving reloads/restarts and non-blocking `/analysis-feedback/<id>/` polling so video & metrics render immediately while `Qwen3.5-4B Vision` finishes in the background.
-- **Optional 3D Court World & RallyLens Match Analysis:** `cv2.solvePnP(SOLVEPNP_IPPE)` full, partial net-anchored, or adaptive red/green/blue broadcast-mat BWF homography calibration (`6.10 m × 13.40 m`), 3D ray-plane height projection, court-filtered 2-player tracking, 12-shot rally classification (`serve`, `smash`, `drop`, `clear`, `net_shot`, `net_kill`, `lift`, `push`, `drive`, `block`, `defensive_lift`, `lob`), receiver-foot depth estimation, and interactive shot-arrow SVG overlay for `game_analysis` mode.
-- **Local Multimodal AI Coaching (`Qwen3.5-4B Vision`):** Runs via hardened `llama-server` (`127.0.0.1:8080`, `--api-key`) with `mmproj-BF16.gguf`, thinking disabled, deterministic Python pre-diagnosis tags, stitched keyframe triptych images, structured coaching report parsing, and Ollama fallback (`qwen3.5:4b`).
-- **Fast Single-Pass Video Pipeline & Interactive UI:** `cap.grab()` single-pass decode, zero re-encode H.264 `stream_copy_reused`, client-side interpolated `<canvas id="overlayCanvas">` (`requestVideoFrameCallback`, layer toggles), HTTP `206` byte-range frame scrubbing (`-1f / +1f`), and SHA-256 content-addressed upload deduplication.
-- **Security Hardened:** `.env`-backed secrets, `@login_required` + per-user IDOR scoping, CSRF enforcement, CSP/Permissions-Policy/HSTS headers, `RateLimitedLoginView`, video magic-byte validation, `weights_only=True` model loading, FFmpeg `-protocol_whitelist file,pipe`, and SRI-hashed CDN assets.
-
----
-
-## Before vs. After Highlights
-
-| Metric | Before (Original / Earlier Build) | After (Current Stack) | Change |
-|---|---:|---:|---:|
-| **TrackNetV6 `val_F1`** *(2,142-seq Pro+Hall val)* | `0.4847` (`th=0.35`) | **`0.8581`** (`th=0.50`) | **`+37.34 pts`** |
-| **TrackNetV6 Precision** | `0.4281` | **`0.9246`** | **`+49.65 pts`** |
-| **TrackNetV6 Recall** | `0.5587` | **`0.8006`** | **`+24.19 pts`** |
-| **TrackNetV6 Negative FPR** (`negFP / 1,978`) | `23.41%` (`463`) | **`6.07%` (`120`)** | **`3.86×` lower** |
-| **Shuttle Box Fallback (`mAP50` / `F1` / `Precision`)** | YOLO26n: `0.5003` / — / `0.6157` (`AGPL-3.0`) | **RF-DETR Nano 640px: `0.6785` / `0.7004` / `0.7849`** *(vs. 512px `0.5205` / `0.5914`)* (`Apache-2.0`) | **`+17.82 pts` mAP50** · **Apache 2.0** |
-| **Analysis #14 Hit Detection** | False white-grip hit (`f=604`, `105.44°`) + wall-vent FPs | **`0` FPs · `5` confirmed frames** (`t=2.650s`, `133.53°`) | Fixed |
-| **Analysis #8 End-to-End Runtime** | `~125s` | **`19.15s` cold / `7.23s` warm** | **`~17.3×` faster** |
-| **Media Storage (`badminton/media/`)** | `308.68 MiB` (`234` files) | **`47.76 MiB` (`43` files)** *(post-cleanup)* | **`-84.5%`** |
-| **Security Deploy Check (`DEBUG=False`)** | `12` vulnerabilities | **`0` warnings** | Hardened |
-| **Automated Verification Suite** | — | **`92 / 92` passed** *(incl. legacy `tests.py`)* | Passing |
-
-Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG.md](CHANGELOG.md#200---2026-12-24)**.
+<p>
+  <a href="#overview">Overview</a> •
+  <a href="#features">Features</a> •
+  <a href="#how-to-use">How to Use</a> •
+  <a href="#quick-setup">Quick Setup</a> •
+  <a href="#system-architecture">Architecture</a> •
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
 ---
 
-## Requirements & Model Weights
+</div>
 
-### Software Prerequisites
-- **Python 3.12** (Conda environment recommended on Windows so CUDA/cuDNN DLLs match PyTorch).
-- **PyTorch with CUDA** (tested on `torch 2.5.1+cu124`, RTX 4070 12 GB, ONNX Runtime `1.19.2`).
-- **FFmpeg / FFprobe** available on `PATH`.
-- Install Python packages from the workspace root:
-  ```bash
-  pip install -r requirements.txt
-  ```
+## Overview
 
-### Local Model Weights
-Verify or download all public pretrained checkpoints with SHA-256 verification:
+<div align="center">
+
+**KineticPoseAI** is a self-hosted Django web application that turns badminton clips into actionable biomechanics and match analytics. Upload a single-shot clip or a full rally video to get **frame-accurate 3D pose metrics**, **shuttlecock trajectory tracking**, **BWF court mapping**, **progress trends**, and **local multimodal AI coaching** — running privately on your own hardware.
+
+</div>
+
+---
+
+## Features
+
+<div align="center">
+
+| Feature | What You Get |
+| :--- | :--- |
+| **🎯 30 Shot &amp; Match Modes** | **29 single-shot variations** across 7 families (*Serves, Smashes, Clears, Drop Shots, Net Play, Drives &amp; Pushes, Lifts &amp; Defense*) plus **Game / Match Analysis**, with **Right-Handed / Left-Handed / Auto-Detect** support. |
+| **🦴 3D Biomechanics &amp; Tracking** | Camera-angle-invariant 3D elbow, knee, stance width, hip-shoulder separation, contact height above head, shuttle launch speed (`km/h`) &amp; attack angle (`°`), and smooth client-side `<canvas>` overlays with `-1f / +1f` scrubbing. |
+| **🗺️ Court Calibration &amp; Rally Timeline** | Automatic white-line or interactive 4-point BWF court calibration (`6.10 m × 13.40 m`, including partial net-anchored views), **Split Near vs. Far** rally timeline, and interactive hover shot arrows &amp; landing pins. |
+| **🧠 Local AI Coach &amp; Progress Tools** | Structured multimodal coaching reports generated asynchronously in the background, longitudinal **`/progress/`** trend charts, synchronized **`/compare/`** dual-video comparison, and **JSON / Print PDF** exports. |
+
+</div>
+
+---
+
+## How to Use
+
+<div align="center">
+
+| Step | Action | Details |
+| :---: | :--- | :--- |
+| **1** | **Sign In &amp; Upload** | Go to **`/upload/`**, choose a video (`mp4`, `mov`, `avi`, `mkv`, `webm`), pick your **Analysis / Shot Mode** (or *Game / Match Analysis*), set **Dominant Hand**, and optionally enable **3D Court World Positioning**. |
+| **2** | **Start &amp; Track** | Click **Start Analysis**. Progress is persisted across reloads so the video and metrics appear as soon as tracking finishes, while AI coaching streams in asynchronously. |
+| **3** | **Review &amp; Scrub** | Use **`-5f / -1f / +1f / +5f`** (or `,` / `.` keys) to step frame-by-frame, toggle overlay layers (*Skeleton, Shuttle Trail, HUD, Court*), click keyframes to seek, inspect **Near vs. Far** shots on the BWF court map, or click **Calibrate Court** to pin 4 floor landmarks. |
+| **4** | **Track &amp; Compare** | View trends over time on **`/progress/`**, compare any two sessions side-by-side on **`/compare/`**, re-run a clip with **Re-Analyze**, or export **JSON / Print PDF** reports. |
+
+</div>
+
+---
+
+## Quick Setup
+
+### Prerequisites
+- **Python 3.12** *(Conda recommended on Windows so CUDA/cuDNN DLLs match PyTorch)*
+- **FFmpeg / FFprobe** available on `PATH`
+- **NVIDIA GPU** recommended for fast inference *(works on CPU as well)*
+
+### 1. Install Dependencies &amp; Verify Model Weights
+
 ```bash
+pip install -r requirements.txt
+
 cd badminton
-python manage.py download_models --check            # verify existing weights & SHA-256
-python manage.py download_models --dry-run          # preview actions
-python manage.py download_models                    # download public pretrained weights
-python manage.py download_models --include-optional # also fetch instanthmr-medium-fit2.onnx
+python manage.py download_models          # download public pretrained checkpoints
+python manage.py download_models --check  # verify existing weights & SHA-256
 ```
-*(Custom-trained `TrackNetBeta.pt` and `rfdetr-nano-shuttlecock.pth` are generated locally via `badminton/training/`.)*
 
-| Path | Size | License / Role |
-|---|---|---|
-| `badminton/models/instanthmr/instanthmr-small-fit1.onnx` | `67.6 MB` | Active default 3D pose model |
-| `badminton/models/instanthmr/instanthmr-medium-fit2.onnx` | `83.3 MB` | Optional higher-capacity 3D pose model |
-| `badminton/models/instanthmr/mhr-body.onnx` | `12.7 MB` | MHR 70-joint skeleton decoder |
-| `badminton/models/rf-detr-nano.pth` | `366.3 MB` | **Apache 2.0** — COCO person detector |
-| `badminton/models/rfdetr-nano-shuttlecock.pth` | `116.8 MiB` | **Apache 2.0** — Fine-tuned shuttlecock fallback (`resolution=640`, EMA) |
-| `badminton/models/TrackNetBeta.pt` | `69.5 MB` | Multi-environment retrained TrackNetV6 weights |
-| `badminton/llm/models/Qwen3.5-4B-UD-Q4_K_XL.gguf` | `2.78 GB` | Local coaching LLM (`llama-server`) |
-| `badminton/llm/models/mmproj-BF16.gguf` | `644.3 MiB` | Multimodal vision projector for Qwen3.5-4B |
+### 2. Configure `badminton/.env`
 
----
-
-## Environment Configuration (`badminton/.env`)
-
-Create an untracked `badminton/.env` file (loaded automatically by `badminton/badminton/settings.py`):
+Create an untracked `badminton/.env` file with your local secrets:
 
 ```env
 DJANGO_SECRET_KEY=<generate-a-long-random-secret>
@@ -91,29 +97,7 @@ LLAMA_API_KEY=<generate-a-random-local-api-key>
 LLAMA_SERVER_URL=http://127.0.0.1:8080/v1/chat/completions
 ```
 
-Optional LLM overrides: `LLAMA_MODEL_ID` (default `qwen3.5-4b`), `OLLAMA_CHAT_URL` (default `http://localhost:11434/api/chat`), `OLLAMA_MODEL_ID` (default `qwen3.5:4b`), `COACHING_LLM_TIMEOUT` (default `45`).
-
-> Never commit `badminton/.env` to version control.
-
----
-
-## Running Locally
-
-### 1. Start Local `Qwen3.5-4B Vision` (`llama-server`)
-Bind strictly to loopback with your `LLAMA_API_KEY`:
-
-```powershell
-# PowerShell example (from repo root)
-$apiKey = ((Get-Content badminton\.env | Where-Object { $_ -like 'LLAMA_API_KEY=*' } | Select-Object -First 1) -split '=', 2)[1].Trim()
-.\badminton\llm\llama-server\llama-server.exe `
-  -m .\badminton\llm\models\Qwen3.5-4B-UD-Q4_K_XL.gguf `
-  --mmproj .\badminton\llm\models\mmproj-BF16.gguf `
-  -ngl 99 -c 4096 --parallel 1 --image-max-tokens 128 `
-  --host 127.0.0.1 --port 8080 --api-key $apiKey
-```
-
-### 2. Migrate, Create Superuser & Run Django
-Run inside your Conda environment from `badminton/`:
+### 3. Migrate &amp; Run
 
 ```bash
 cd badminton
@@ -122,55 +106,162 @@ python manage.py createsuperuser   # optional for admin access
 python manage.py runserver
 ```
 
-Open `http://127.0.0.1:8000/` in your browser.
+Open **`http://127.0.0.1:8000/`** in your browser.
 
-### 3. Production Deployment (Docker Compose + External Worker)
-Run Gunicorn + WhiteNoise (`web`) alongside a dedicated `AnalysisJob` worker (`worker`) sharing SQLite, media, and model volumes:
+---
+
+<details>
+<summary><strong>⚙️ Advanced Setup (Local AI Coach, Docker, Ngrok, Weights &amp; Retraining)</strong></summary>
+
+<br />
+
+### Local AI Coaching Server (`llama-server`)
+Bind strictly to loopback using your `LLAMA_API_KEY`:
+
+```powershell
+# PowerShell (from repo root)
+$apiKey = ((Get-Content badminton\.env | Where-Object { $_ -like 'LLAMA_API_KEY=*' } | Select-Object -First 1) -split '=', 2)[1].Trim()
+.\badminton\llm\llama-server\llama-server.exe `
+  -m .\badminton\llm\models\Qwen3.5-4B-UD-Q4_K_XL.gguf `
+  --mmproj .\badminton\llm\models\mmproj-BF16.gguf `
+  -ngl 99 -c 4096 --parallel 1 --image-max-tokens 128 `
+  --host 127.0.0.1 --port 8080 --api-key $apiKey
+```
+
+Optional `.env` overrides: `LLAMA_MODEL_ID` (`qwen3.5-4b`), `OLLAMA_CHAT_URL` (`http://localhost:11434/api/chat`), `OLLAMA_MODEL_ID` (`qwen3.5:4b`), `COACHING_LLM_TIMEOUT` (`45`).
+
+### Production Deployment (Docker Compose + External Worker)
 
 ```bash
 export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
 docker compose up --build -d
 ```
 
-For manual non-Docker deployments, set `ANALYSIS_WORKER_MODE=external` and start:
+For manual non-Docker deployments, set `ANALYSIS_WORKER_MODE=external` and run:
 ```bash
 python badminton/manage.py run_analysis_worker --poll-interval 1.0
 ```
 
-### 4. Optional Temporary Exposure with Ngrok
-Do **not** hardcode Ngrok domains in `settings.py`. Instead, run `ngrok http 8000` and add the generated host to `badminton/.env`:
+### Optional Temporary Exposure with Ngrok
+Run `ngrok http 8000` and add the generated host to `badminton/.env` (never hardcode in `settings.py`), then restart Django:
 
 ```env
 DJANGO_ALLOWED_HOSTS=127.0.0.1,localhost,<random-string>.ngrok-free.app
 DJANGO_CSRF_TRUSTED_ORIGINS=https://<random-string>.ngrok-free.app
 ```
 
-Restart the Django server afterward so the updated `.env` values are loaded.
+### Local Model Weights
 
----
+| Path | Size | Role |
+| :--- | ---: | :--- |
+| `badminton/models/instanthmr/instanthmr-small-fit1.onnx` | `67.6 MB` | Active default 3D pose model |
+| `badminton/models/instanthmr/instanthmr-medium-fit2.onnx` | `83.3 MB` | Optional higher-capacity 3D pose model |
+| `badminton/models/instanthmr/mhr-body.onnx` | `12.7 MB` | MHR 70-joint skeleton decoder |
+| `badminton/models/rf-detr-nano.pth` | `366.3 MB` | Apache 2.0 — COCO person detector |
+| `badminton/models/rfdetr-nano-shuttlecock.pth` | `116.8 MiB` | Apache 2.0 — Fine-tuned shuttlecock fallback (`640px`, EMA) |
+| `badminton/models/TrackNetBeta.pt` | `69.5 MB` | Multi-environment retrained TrackNetV6 weights |
+| `badminton/llm/models/Qwen3.5-4B-UD-Q4_K_XL.gguf` | `2.78 GB` | Local multimodal coaching LLM |
+| `badminton/llm/models/mmproj-BF16.gguf` | `644.3 MiB` | Vision projector for Qwen3.5-4B |
 
-## Maintenance, Retraining & Testing
+*(Custom-trained `TrackNetBeta.pt` and `rfdetr-nano-shuttlecock.pth` are built via `badminton/training/`.)*
 
-### Storage Deduplication & Cleanup
+### Storage Cleanup, Retraining &amp; Verification
+
 ```bash
+# Storage deduplication & keyframe resizing
 cd badminton
 python manage.py cleanup_media --dry-run
 python manage.py cleanup_media --resize-keyframes
-```
 
-### Dataset Preparation & Model Retraining
-Scripts live under `badminton/training/`:
-```bash
-python badminton/training/prepare_datasets.py       # Build yolo_multi/, rfdetr_shuttle_coco/, tracknetv6_sequences.json
-python badminton/training/train_tracknetv6.py       # Train TrackNetBeta.pt (FP32, JPEG cache, hard negatives)
-python badminton/training/train_rfdetr_shuttle.py   # Fine-tune rfdetr-nano-shuttlecock.pth (Apache 2.0, BF16 AMP)
-```
+# Dataset prep & retraining (from repo root)
+python badminton/training/prepare_datasets.py
+python badminton/training/train_tracknetv6.py
+python badminton/training/train_rfdetr_shuttle.py
 
-### Verification, Tests & CI
-```bash
+# System checks & full test suite (92 tests)
 cd badminton
 python manage.py check
 DJANGO_DEBUG=False python manage.py check --deploy
 python manage.py test analyzer
 ```
-GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) automatically runs `manage.py check`, `manage.py check --deploy`, `download_models --dry-run`, and the full `manage.py test analyzer` suite on pushes and pull requests to `main`. Line endings are normalized across OSes via [`.gitattributes`](.gitattributes).
+
+CI runs automatically via [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Cross-platform line endings are normalized via [`.gitattributes`](.gitattributes).
+
+</details>
+
+---
+
+<div align="center">
+
+## System Architecture
+
+*High-level overview of the current `v2.13.3` pipeline, storage, and async coaching design.*
+
+</div>
+
+```mermaid
+flowchart TD
+    subgraph Client["Client Layer (Browser UI)"]
+        UI["Django Templates & Dashboard"]
+        Player["Plyr Video Player + HTTP 206 Scrubbing (-1f / +1f)"]
+        Canvas["Interpolated Overlay Canvas (Skeleton, Shuttle, HUD, Court)"]
+        CourtSVG["BWF Court SVG + Split Near/Far Rally Timeline"]
+    end
+
+    subgraph Web["Web & Security Layer (Django 5)"]
+        Sec["Auth, IDOR Scoping, CSRF, CSP, Rate Limiting"]
+        Views["Views, Shot Catalog (30 Modes) & Media Range Server"]
+        Pools["Bounded Worker Pools (ANALYSIS_EXECUTOR & FEEDBACK_EXECUTOR)"]
+    end
+
+    subgraph Pipeline["Single-Pass Vision & Physics Pipeline"]
+        Decode["Single-Pass Video Decode (cap.grab + H.264 Stream Copy)"]
+        Pose["RF-DETR Nano (Person) -> InstantHMR v1.1 ONNX + 1-Euro Filter"]
+        Shuttle["TrackNetV6 Batched + RF-DETR Nano Shuttle Fallback"]
+        Physics["6-State Kalman + Parabolic RANSAC -> O(n log n) Hit & Rally Segmentation"]
+        Court3D["Optional 3D Court World (White-Line / 4-Point solvePnP IPPE)"]
+    end
+
+    subgraph Data["Persistence & Async AI Coaching"]
+        DB["SQLite DB (VideoAnalysis & AnalysisJob)"]
+        Media["SHA-256 Deduplicated Media Storage"]
+        PreDiag["Deterministic Pre-Diagnosis + 3 Keyframes"]
+        LLM["Local Qwen3.5-4B Vision (llama-server + mmproj / Ollama Fallback)"]
+        Report["Structured Coaching Report (/analysis-feedback/)"]
+    end
+
+    UI --> Sec
+    Player --> Views
+    Canvas --> UI
+    CourtSVG --> UI
+    Sec --> Views
+    Views --> DB
+    Views --> Media
+    Views --> Pools
+
+    Pools --> Decode
+    Decode --> Pose
+    Decode --> Shuttle
+    Decode --> Court3D
+    Pose --> Physics
+    Shuttle --> Physics
+    Court3D --> Physics
+    Physics --> DB
+    Decode --> Media
+
+    Pools --> PreDiag
+    DB --> PreDiag
+    Media --> PreDiag
+    PreDiag --> LLM
+    LLM --> Report
+    Report --> DB
+    Report --> UI
+```
+
+<div align="center">
+
+<br />
+
+<sub>Full version history (<code>v0.1.0</code> → <code>v2.13.3</code>) and before-vs-after benchmarks are documented in <a href="CHANGELOG.md"><strong>CHANGELOG.md</strong></a>.</sub>
+
+</div>
