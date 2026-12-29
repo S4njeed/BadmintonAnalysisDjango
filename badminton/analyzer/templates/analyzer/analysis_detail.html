@@ -1252,12 +1252,6 @@
                                     <span class="badge bg-dark border border-secondary">{{ zname }}: {{ zpct }}%</span>
                                     {% endfor %}
                                 </div>
-                                {% elif analysis.analysis_summary.court_world_3d.zone_distribution %}
-                                <div class="mt-2 d-flex flex-wrap justify-content-center gap-1">
-                                    {% for zname, zpct in analysis.analysis_summary.court_world_3d.zone_distribution.items|slice:":3" %}
-                                    <span class="badge bg-dark border border-secondary">{{ zname }}: {{ zpct }}%</span>
-                                    {% endfor %}
-                                </div>
                                 {% endif %}
                             </div>
                         </div>
@@ -1323,7 +1317,7 @@
                                             <div class="rally-shot-list">
                                                 {% for st in rally_strokes_near %}
                                                 <button type="button"
-                                                        class="rally-shot-row rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'jump_smash' or st.stroke_type == 'half_smash' or st.stroke_type == 'stick_smash' or st.stroke_type == 'backhand_smash' or st.stroke_type == 'net_kill' or st.stroke_type == 'brush_shot' %}fam-attack{% elif st.stroke_type == 'clear' or st.stroke_type == 'attacking_clear' or st.stroke_type == 'backhand_clear' or st.stroke_type == 'around_the_head_clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}fam-deep{% elif st.stroke_type == 'drop' or st.stroke_type == 'drop_shot' or st.stroke_type == 'slow_drop' or st.stroke_type == 'sliced_drop' or st.stroke_type == 'backhand_drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'tumbling_net' or st.stroke_type == 'cross_net' or st.stroke_type == 'block' %}fam-soft{% else %}fam-flat{% endif %}"
+                                                        class="rally-shot-row rally-stroke-btn {{ st.family_cls }}"
                                                         data-timestamp="{{ st.timestamp }}"
                                                         data-stroke-index="{{ st.stroke_index }}">
                                                     <span class="text-truncate"><strong class="text-secondary me-1">#{{ st.stroke_index }}</strong>{{ st.stroke_label|default:st.stroke_type|title }}</span>
@@ -1342,7 +1336,7 @@
                                             <div class="rally-shot-list">
                                                 {% for st in rally_strokes_far %}
                                                 <button type="button"
-                                                        class="rally-shot-row rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'jump_smash' or st.stroke_type == 'half_smash' or st.stroke_type == 'stick_smash' or st.stroke_type == 'backhand_smash' or st.stroke_type == 'net_kill' or st.stroke_type == 'brush_shot' %}fam-attack{% elif st.stroke_type == 'clear' or st.stroke_type == 'attacking_clear' or st.stroke_type == 'backhand_clear' or st.stroke_type == 'around_the_head_clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}fam-deep{% elif st.stroke_type == 'drop' or st.stroke_type == 'drop_shot' or st.stroke_type == 'slow_drop' or st.stroke_type == 'sliced_drop' or st.stroke_type == 'backhand_drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'tumbling_net' or st.stroke_type == 'cross_net' or st.stroke_type == 'block' %}fam-soft{% else %}fam-flat{% endif %}"
+                                                        class="rally-shot-row rally-stroke-btn {{ st.family_cls }}"
                                                         data-timestamp="{{ st.timestamp }}"
                                                         data-stroke-index="{{ st.stroke_index }}">
                                                     <span class="text-truncate"><strong class="text-secondary me-1">#{{ st.stroke_index }}</strong>{{ st.stroke_label|default:st.stroke_type|title }}</span>
@@ -1357,9 +1351,9 @@
 
                                     <!-- Chronological exchange view -->
                                     <div id="rallyChronoContainer" class="rally-shot-list" style="display: none;">
-                                        {% for st in analysis.analysis_summary.rally_analysis.strokes %}
+                                        {% for st in rally_strokes_all %}
                                         <button type="button"
-                                                class="rally-shot-row rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'jump_smash' or st.stroke_type == 'half_smash' or st.stroke_type == 'stick_smash' or st.stroke_type == 'backhand_smash' or st.stroke_type == 'net_kill' or st.stroke_type == 'brush_shot' %}fam-attack{% elif st.stroke_type == 'clear' or st.stroke_type == 'attacking_clear' or st.stroke_type == 'backhand_clear' or st.stroke_type == 'around_the_head_clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}fam-deep{% elif st.stroke_type == 'drop' or st.stroke_type == 'drop_shot' or st.stroke_type == 'slow_drop' or st.stroke_type == 'sliced_drop' or st.stroke_type == 'backhand_drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'tumbling_net' or st.stroke_type == 'cross_net' or st.stroke_type == 'block' %}fam-soft{% else %}fam-flat{% endif %}"
+                                                class="rally-shot-row rally-stroke-btn {{ st.family_cls }}"
                                                 data-timestamp="{{ st.timestamp }}"
                                                 data-stroke-index="{{ st.stroke_index }}">
                                             <span class="d-flex align-items-center gap-2 text-truncate">

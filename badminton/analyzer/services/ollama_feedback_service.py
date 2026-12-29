@@ -652,35 +652,6 @@ def _encode_image_b64(img_or_path: Any, max_dim: int = 384, quality: int = 78) -
     return base64.b64encode(buf.tobytes()).decode("ascii")
 
 
-def _build_keyframe_triptych(
-    labeled_items: List[tuple],
-    panel_w: int = 256,
-    panel_h: int = 192,
-    quality: int = 78,
-) -> Optional[str]:
-    """Stitch 2-3 keyframes side-by-side into one labeled triptych (~3x fewer vision tokens)."""
-    header_h = 20
-    panels: List[np.ndarray] = []
-    for label, raw in labeled_items:
-        img = _load_bgr_image(raw)
-        if img is None:
-            continue
-        resized = cv2.resize(img, (panel_w, panel_h))
-        panel = np.full((panel_h + header_h, panel_w, 3), (18, 24, 38), dtype=np.uint8)
-        panel[header_h:, :] = resized
-        cv2.putText(panel, label, (8, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (240, 248, 255), 1, cv2.LINE_AA)
-        panels.append(panel)
-    if not panels:
-        return None
-    if len(panels) == 1:
-        return _encode_image_b64(panels[0][header_h:, :], max_dim=384, quality=quality)
-    strip = np.concatenate(panels, axis=1)
-    ok, buf = cv2.imencode(".jpg", strip, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
-    if not ok:
-        return None
-    return base64.b64encode(buf.tobytes()).decode("ascii")
-
-
 def _encode_keyframes(keyframe_images: Optional[Any]) -> List[str]:
     """Encode pre_hit, hit, follow_through frames separately at full clarity (max_dim=384 each)."""
     if not keyframe_images:

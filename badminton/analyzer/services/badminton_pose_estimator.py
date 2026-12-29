@@ -1,13 +1,10 @@
 import math
-import os
-import threading
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple, List, Union
 
 import cv2
 import numpy as np
 import torch
-from django.conf import settings
 from .court_calibration_service import (
     detect_top_angle_court,
     detect_white_line_court,

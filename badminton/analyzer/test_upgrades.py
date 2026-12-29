@@ -16,7 +16,6 @@ from analyzer.models import VideoAnalysis
 from analyzer.services.badminton_pose_estimator import BadmintonVideoTracker
 from analyzer.services.court_calibration_service import (
     compute_homography_from_landmarks,
-    detect_net_in_frame,
     detect_white_line_court,
     extract_static_floor_frame,
     order_corners,

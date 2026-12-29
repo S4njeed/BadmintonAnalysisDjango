@@ -13,9 +13,61 @@ Provides:
 from __future__ import annotations
 
 import math
+from bisect import bisect_left, bisect_right
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+
+from .shot_catalog import SMASH_STROKES, STROKE_TYPE_LABELS as CATALOG_STROKE_TYPE_LABELS
+
+STROKE_TYPE_LABELS: Dict[str, str] = CATALOG_STROKE_TYPE_LABELS
+
+
+def _reversal_kinematics(
+    vx_in: float, vy_in: float, vx_out: float, vy_out: float
+) -> Tuple[float, float, float, float, float, float, float]:
+    """Compute scalar incoming/outgoing speeds, delta-v, turn angle (deg), and speed ratio."""
+    in_speed = math.hypot(vx_in, vy_in)
+    out_speed = math.hypot(vx_out, vy_out)
+    dv_x = vx_out - vx_in
+    dv_y = vy_out - vy_in
+    dv_mag = math.hypot(dv_x, dv_y)
+    denom = max(1e-6, in_speed * out_speed)
+    cos_dir = max(-1.0, min(1.0, (vx_in * vx_out + vy_in * vy_out) / denom))
+    dir_change_deg = math.degrees(math.acos(cos_dir))
+    speed_ratio = out_speed / max(in_speed, 25.0)
+    return in_speed, out_speed, dv_x, dv_y, dv_mag, dir_change_deg, speed_ratio
+
+
+def _is_passive_gravity_apex(
+    vy_in: float, vy_out: float, dv_x: float, out_speed: float, speed_ratio: float
+) -> bool:
+    """Return True if a trajectory crest matches passive parabolic gravity turnover."""
+    return vy_in <= 40.0 and vy_out > 0.0 and out_speed < 460.0 and speed_ratio < 1.65 and abs(dv_x) < 260.0
+
+
+def _build_player_track_index(
+    player_tracks: Optional[Sequence[Dict[str, Any]]],
+) -> Optional[Tuple[List[int], List[Dict[str, Any]]]]:
+    """Build a frame-indexed view of player tracks for O(log m) window slicing."""
+    if not player_tracks:
+        return None
+    indexed = sorted(player_tracks, key=lambda rec: int(rec.get("frame_idx", -999999)))
+    frames = [int(rec.get("frame_idx", -999999)) for rec in indexed]
+    return frames, indexed
+
+
+def _slice_player_tracks(
+    track_index: Optional[Tuple[List[int], List[Dict[str, Any]]]],
+    frame_idx: int,
+    max_frame_gap: int,
+) -> Optional[Sequence[Dict[str, Any]]]:
+    if track_index is None:
+        return None
+    frames, tracks = track_index
+    lo = bisect_left(frames, int(frame_idx) - int(max_frame_gap))
+    hi = bisect_right(frames, int(frame_idx) + int(max_frame_gap))
+    return tracks[lo:hi]
 
 
 class ShuttleKalmanFilter:
@@ -221,13 +273,15 @@ def detect_hit_frame(
     max_frame_diff = max(2, int(round(0.05 * eff_fps)))
 
     wrist_arr = np.asarray([[f, wx, wy] for f, wx, wy in wrist_history], dtype=np.float64)
+    timestamps = [float(p["timestamp"]) for p in smoothed_traj]
+    n_traj = len(smoothed_traj)
     best_event: Optional[Dict[str, Any]] = None
     best_score = -1.0
 
-    for idx in range(1, len(smoothed_traj) - 1):
+    for idx in range(1, n_traj - 1):
         cand = smoothed_traj[idx]
         f_idx = int(cand["frame_idx"])
-        t_c = float(cand["timestamp"])
+        t_c = timestamps[idx]
 
         # Nearest recorded wrist observation in frame space
         frame_diffs = np.abs(wrist_arr[:, 0] - f_idx)
@@ -242,33 +296,35 @@ def detect_hit_frame(
         if wrist_dist > 240.0:
             continue
 
-        in_pts = [p for p in smoothed_traj[:idx] if 0.0 < (t_c - p["timestamp"]) <= window_sec]
-        out_pts = [p for p in smoothed_traj[idx + 1 :] if 0.0 < (p["timestamp"] - t_c) <= window_sec]
-        if not in_pts or not out_pts:
+        in_lo = bisect_left(timestamps, t_c - window_sec - 1e-9)
+        while in_lo < idx and (t_c - timestamps[in_lo]) > window_sec:
+            in_lo += 1
+        in_hi = bisect_left(timestamps, t_c)
+        if in_hi > idx:
+            in_hi = idx
+        if in_lo >= in_hi:
             continue
 
-        v_in = np.array([
-            float(cand["x"]) - float(in_pts[0]["x"]),
-            float(cand["y"]) - float(in_pts[0]["y"]),
-        ])
-        dt_in = max(1e-3, t_c - float(in_pts[0]["timestamp"]))
-        v_in = v_in / dt_in
+        out_lo = max(idx + 1, bisect_right(timestamps, t_c))
+        out_hi = min(n_traj, bisect_right(timestamps, t_c + window_sec + 1e-9))
+        while out_hi > out_lo and (timestamps[out_hi - 1] - t_c) > window_sec:
+            out_hi -= 1
+        if out_lo >= out_hi:
+            continue
 
-        v_out = np.array([
-            float(out_pts[-1]["x"]) - float(cand["x"]),
-            float(out_pts[-1]["y"]) - float(cand["y"]),
-        ])
-        dt_out = max(1e-3, float(out_pts[-1]["timestamp"]) - t_c)
-        v_out = v_out / dt_out
-
-        in_speed = float(np.linalg.norm(v_in))
-        out_speed = float(np.linalg.norm(v_out))
+        in_p0 = smoothed_traj[in_lo]
+        out_p1 = smoothed_traj[out_hi - 1]
+        cx, cy = float(cand["x"]), float(cand["y"])
+        dt_in = max(1e-3, t_c - timestamps[in_lo])
+        dt_out = max(1e-3, timestamps[out_hi - 1] - t_c)
+        in_speed, out_speed, _dvx, _dvy, _dvmag, dir_change_deg, speed_ratio = _reversal_kinematics(
+            (cx - float(in_p0["x"])) / dt_in,
+            (cy - float(in_p0["y"])) / dt_in,
+            (float(out_p1["x"]) - cx) / dt_out,
+            (float(out_p1["y"]) - cy) / dt_out,
+        )
         if in_speed < 20.0 and out_speed < 80.0:
             continue
-
-        cos_dir = float(np.clip(np.dot(v_in, v_out) / max(1e-6, in_speed * out_speed), -1.0, 1.0))
-        dir_change_deg = float(np.degrees(np.arccos(cos_dir)))
-        speed_ratio = out_speed / max(in_speed, 25.0)
 
         # Require meaningful reversal OR strong speed jump right at the wrist
         if dir_change_deg < 22.0 and speed_ratio < 1.65:
@@ -364,11 +420,6 @@ def compute_launch_metrics(
         "launch_speed_px_s": round(speed_px_s, 1),
         "speed_source": src,
     }
-
-
-from .shot_catalog import SMASH_STROKES, STROKE_TYPE_LABELS as CATALOG_STROKE_TYPE_LABELS
-
-STROKE_TYPE_LABELS: Dict[str, str] = CATALOG_STROKE_TYPE_LABELS
 
 
 def classify_rally_stroke(
@@ -647,22 +698,25 @@ def _compute_arc_height_px(
     smoothed_traj: Sequence[Dict[str, Any]],
     t_start: float,
     t_end: float,
+    _timestamps: Optional[Sequence[float]] = None,
 ) -> float:
     """Measure peak upward deviation (pixels) above the straight chord between two contacts."""
-    seg = [p for p in smoothed_traj if t_start <= float(p["timestamp"]) <= t_end]
-    if len(seg) < 3:
+    ts = _timestamps if _timestamps is not None else [float(p["timestamp"]) for p in smoothed_traj]
+    lo = bisect_left(ts, t_start)
+    hi = bisect_right(ts, t_end)
+    if (hi - lo) < 3:
         return 0.0
-    t0, y0 = float(seg[0]["timestamp"]), float(seg[0]["y"])
-    t1, y1 = float(seg[-1]["timestamp"]), float(seg[-1]["y"])
+    t0, y0 = ts[lo], float(smoothed_traj[lo]["y"])
+    t1, y1 = ts[hi - 1], float(smoothed_traj[hi - 1]["y"])
     dt = t1 - t0
     if dt <= 1e-3:
         return 0.0
     max_rise = 0.0
-    for p in seg[1:-1]:
-        frac = (float(p["timestamp"]) - t0) / dt
+    for k in range(lo + 1, hi - 1):
+        frac = (ts[k] - t0) / dt
         chord_y = y0 + frac * (y1 - y0)
         # Image Y points down -> smaller Y means higher above chord
-        rise = chord_y - float(p["y"])
+        rise = chord_y - float(smoothed_traj[k]["y"])
         if rise > max_rise:
             max_rise = rise
     return round(float(max_rise), 1)
@@ -711,40 +765,49 @@ def detect_rally_strokes(
     eff_fps = max(1.0, float(fps))
     max_gap = max(12, int(round(0.9 * eff_fps)))
     window_sec = 0.16
-    is_long_rally = len(traj) > 15
+    n_traj = len(traj)
+    timestamps = [float(p["timestamp"]) for p in traj]
+    full_timestamps = [float(p["timestamp"]) for p in smoothed_traj]
+    track_index = _build_player_track_index(player_tracks)
+    is_long_rally = n_traj > 15
     candidates: List[Dict[str, Any]] = []
 
     # Pass 1: Continuous peak-impulse trajectory reversals
-    for idx in range(1, len(traj) - 1):
+    for idx in range(1, n_traj - 1):
         cand = traj[idx]
-        t_c = float(cand["timestamp"])
-        in_pts = [p for p in traj[:idx] if 0.0 < (t_c - float(p["timestamp"])) <= window_sec]
-        out_pts = [p for p in traj[idx + 1 :] if 0.0 < (float(p["timestamp"]) - t_c) <= window_sec]
-        if not in_pts or not out_pts:
+        t_c = timestamps[idx]
+        in_lo = bisect_left(timestamps, t_c - window_sec - 1e-9)
+        while in_lo < idx and (t_c - timestamps[in_lo]) > window_sec:
+            in_lo += 1
+        in_hi = bisect_left(timestamps, t_c)
+        if in_hi > idx:
+            in_hi = idx
+        if in_lo >= in_hi:
             continue
 
-        dt_in = max(1e-3, t_c - float(in_pts[0]["timestamp"]))
-        v_in = np.array([
-            float(cand["x"]) - float(in_pts[0]["x"]),
-            float(cand["y"]) - float(in_pts[0]["y"]),
-        ]) / dt_in
+        out_lo = max(idx + 1, bisect_right(timestamps, t_c))
+        out_hi = min(n_traj, bisect_right(timestamps, t_c + window_sec + 1e-9))
+        while out_hi > out_lo and (timestamps[out_hi - 1] - t_c) > window_sec:
+            out_hi -= 1
+        if out_lo >= out_hi:
+            continue
 
-        dt_out = max(1e-3, float(out_pts[-1]["timestamp"]) - t_c)
-        v_out = np.array([
-            float(out_pts[-1]["x"]) - float(cand["x"]),
-            float(out_pts[-1]["y"]) - float(cand["y"]),
-        ]) / dt_out
+        cx, cy = float(cand["x"]), float(cand["y"])
+        in_p0 = traj[in_lo]
+        out_p1 = traj[out_hi - 1]
+        dt_in = max(1e-3, t_c - timestamps[in_lo])
+        vx_in = (cx - float(in_p0["x"])) / dt_in
+        vy_in = (cy - float(in_p0["y"])) / dt_in
 
-        in_speed = float(np.linalg.norm(v_in))
-        out_speed = float(np.linalg.norm(v_out))
+        dt_out = max(1e-3, timestamps[out_hi - 1] - t_c)
+        vx_out = (float(out_p1["x"]) - cx) / dt_out
+        vy_out = (float(out_p1["y"]) - cy) / dt_out
+
+        in_speed, out_speed, dv_x, _dv_y, dv_mag, dir_change_deg, speed_ratio = _reversal_kinematics(
+            vx_in, vy_in, vx_out, vy_out
+        )
         if in_speed < 25.0 and out_speed < 100.0:
             continue
-
-        dv = v_out - v_in
-        dv_mag = float(np.linalg.norm(dv))
-        cos_dir = float(np.clip(np.dot(v_in, v_out) / max(1e-6, in_speed * out_speed), -1.0, 1.0))
-        dir_change_deg = float(np.degrees(np.arccos(cos_dir)))
-        speed_ratio = out_speed / max(in_speed, 25.0)
 
         # Teleportation / tracker-reset guard (e.g., sudden jump followed by near-zero speed)
         if in_speed > 3200.0 and speed_ratio < 0.15:
@@ -754,38 +817,42 @@ def detect_rally_strokes(
         if out_speed < 200.0:
             continue
         if is_long_rally and out_speed < 600.0:
-            sustained_out = [p for p in traj[idx + 1 :] if 0.0 < (float(p["timestamp"]) - t_c) <= 0.40]
-            if len(sustained_out) < 2 or (float(sustained_out[-1]["timestamp"]) - t_c) < 0.08:
+            s_lo = max(idx + 1, bisect_right(timestamps, t_c))
+            s_hi = min(n_traj, bisect_right(timestamps, t_c + 0.40 + 1e-9))
+            while s_hi > s_lo and (timestamps[s_hi - 1] - t_c) > 0.40:
+                s_hi -= 1
+            if (s_hi - s_lo) < 2 or (timestamps[s_hi - 1] - t_c) < 0.08:
                 continue
 
         # Physics gravity-apex guard: reject passive parabolic upward->downward crests (works even without player boxes)
-        if float(v_in[1]) <= 40.0 and float(v_out[1]) > 0.0 and out_speed < 460.0 and speed_ratio < 1.65 and abs(float(dv[0])) < 260.0:
+        if _is_passive_gravity_apex(vy_in, vy_out, dv_x, out_speed, speed_ratio):
             continue
-        if player_tracks and float(v_in[1]) < -50.0 and float(v_out[1]) > 50.0 and speed_ratio < 1.35:
+        if track_index is not None and vy_in < -50.0 and vy_out > 50.0 and speed_ratio < 1.35:
+            cand_f = int(cand["frame_idx"])
             min_dist = _min_player_reach_distance(
-                float(cand["x"]),
-                float(cand["y"]),
-                int(cand["frame_idx"]),
-                player_tracks,
+                cx,
+                cy,
+                cand_f,
+                _slice_player_tracks(track_index, cand_f, max_gap),
                 max_frame_gap=max_gap,
             )
             if min_dist is not None and min_dist > 230.0:
                 continue
 
-        is_upward_hit = float(v_in[1]) > 20.0 and float(v_out[1]) < -40.0 and dv_mag > 250.0
+        is_upward_hit = vy_in > 20.0 and vy_out < -40.0 and dv_mag > 250.0
         is_power_hit = dv_mag >= 420.0 and (dir_change_deg >= 28.0 or speed_ratio >= 1.75)
         is_soft_hit = dir_change_deg >= 55.0 and out_speed >= 220.0
         if not (is_upward_hit or is_power_hit or is_soft_hit):
             continue
 
         score = dv_mag / 1000.0 + (dir_change_deg / 180.0) * 0.80 + (0.40 if is_upward_hit else 0.0)
-        attack_angle_deg = math.degrees(math.atan2(float(v_out[1]), max(1e-3, abs(float(v_out[0])))))
+        attack_angle_deg = math.degrees(math.atan2(vy_out, max(1e-3, abs(vx_out))))
         candidates.append({
             "traj_idx": idx,
             "frame_idx": int(cand["frame_idx"]),
             "timestamp": round(t_c, 3),
-            "x": round(float(cand["x"]), 1),
-            "y": round(float(cand["y"]), 1),
+            "x": round(cx, 1),
+            "y": round(cy, 1),
             "direction_change_deg": round(dir_change_deg, 1),
             "post_speed_px_s": round(out_speed, 1),
             "attack_angle_deg": round(attack_angle_deg, 1),
@@ -793,75 +860,88 @@ def detect_rally_strokes(
         })
 
     # Pass 2: Occlusion-bridged reversals across brief tracking dropouts (0.14s < dt <= 0.55s)
-    for idx in range(1, len(traj) - 2):
+    for idx in range(1, n_traj - 2):
         p_a = traj[idx]
         p_b = traj[idx + 1]
-        t_a = float(p_a["timestamp"])
-        t_b = float(p_b["timestamp"])
+        t_a = timestamps[idx]
+        t_b = timestamps[idx + 1]
         dt_gap = t_b - t_a
         if not (0.14 < dt_gap <= 0.55):
             continue
 
-        in_seg = [p for p in traj[: idx + 1] if 0.0 <= (t_a - float(p["timestamp"])) <= 0.28]
-        out_seg = [p for p in traj[idx + 1 :] if 0.0 <= (float(p["timestamp"]) - t_b) <= 0.28]
-        if len(in_seg) < 2 or len(out_seg) < 2:
+        in_lo = bisect_left(timestamps, t_a - 0.28 - 1e-9)
+        while in_lo <= idx and (t_a - timestamps[in_lo]) > 0.28:
+            in_lo += 1
+        in_hi = idx + 1
+        while in_hi > in_lo and timestamps[in_hi - 1] > t_a:
+            in_hi -= 1
+
+        out_lo = idx + 1
+        while out_lo < n_traj and timestamps[out_lo] < t_b:
+            out_lo += 1
+        out_hi = min(n_traj, bisect_right(timestamps, t_b + 0.28 + 1e-9))
+        while out_hi > out_lo and (timestamps[out_hi - 1] - t_b) > 0.28:
+            out_hi -= 1
+
+        if (in_hi - in_lo) < 2 or (out_hi - out_lo) < 2:
             continue
 
-        dt_in = max(1e-3, t_a - float(in_seg[0]["timestamp"]))
-        v_in = np.array([
-            float(p_a["x"]) - float(in_seg[0]["x"]),
-            float(p_a["y"]) - float(in_seg[0]["y"]),
-        ]) / dt_in
+        ax, ay = float(p_a["x"]), float(p_a["y"])
+        bx, by = float(p_b["x"]), float(p_b["y"])
+        in_p0 = traj[in_lo]
+        out_p1 = traj[out_hi - 1]
+        dt_in = max(1e-3, t_a - timestamps[in_lo])
+        vx_in = (ax - float(in_p0["x"])) / dt_in
+        vy_in = (ay - float(in_p0["y"])) / dt_in
 
-        dt_out = max(1e-3, float(out_seg[-1]["timestamp"]) - t_b)
-        v_out = np.array([
-            float(out_seg[-1]["x"]) - float(p_b["x"]),
-            float(out_seg[-1]["y"]) - float(p_b["y"]),
-        ]) / dt_out
+        dt_out = max(1e-3, timestamps[out_hi - 1] - t_b)
+        vx_out = (float(out_p1["x"]) - bx) / dt_out
+        vy_out = (float(out_p1["y"]) - by) / dt_out
 
-        in_speed = float(np.linalg.norm(v_in))
-        out_speed = float(np.linalg.norm(v_out))
+        in_speed, out_speed, dv_x, _dv_y, dv_mag, dir_change_deg, speed_ratio = _reversal_kinematics(
+            vx_in, vy_in, vx_out, vy_out
+        )
         if in_speed < 40.0 or out_speed < 200.0:
             continue
-
-        dv = v_out - v_in
-        dv_mag = float(np.linalg.norm(dv))
-        cos_dir = float(np.clip(np.dot(v_in, v_out) / max(1e-6, in_speed * out_speed), -1.0, 1.0))
-        dir_change_deg = float(np.degrees(np.arccos(cos_dir)))
-        speed_ratio = out_speed / max(in_speed, 25.0)
         if dir_change_deg < 45.0:
             continue
 
         # Same physics gravity-apex guard on bridged arcs
-        if float(v_in[1]) <= 40.0 and float(v_out[1]) > 0.0 and out_speed < 460.0 and speed_ratio < 1.65 and abs(float(dv[0])) < 260.0:
+        if _is_passive_gravity_apex(vy_in, vy_out, dv_x, out_speed, speed_ratio):
             continue
 
-        vy_diff = float(v_in[1] - v_out[1])
-        if (float(v_in[1]) * float(v_out[1]) < 0.0) and abs(vy_diff) > 1e-3:
-            t_raw = ((float(p_b["y"]) - float(p_a["y"])) + float(v_in[1]) * t_a - float(v_out[1]) * t_b) / vy_diff
+        vy_diff = vy_in - vy_out
+        if (vy_in * vy_out < 0.0) and abs(vy_diff) > 1e-3:
+            t_raw = ((by - ay) + vy_in * t_a - vy_out * t_b) / vy_diff
             t_hit = max(t_a, min(t_b, t_raw))
         else:
             t_hit = 0.5 * (t_a + t_b)
 
         w_a = (t_b - t_hit) / max(1e-3, dt_gap)
         w_b = 1.0 - w_a
-        x_fwd = float(p_a["x"]) + float(v_in[0]) * (t_hit - t_a)
-        y_fwd = float(p_a["y"]) + float(v_in[1]) * (t_hit - t_a)
-        x_bwd = float(p_b["x"]) - float(v_out[0]) * (t_b - t_hit)
-        y_bwd = float(p_b["y"]) - float(v_out[1]) * (t_b - t_hit)
+        x_fwd = ax + vx_in * (t_hit - t_a)
+        y_fwd = ay + vy_in * (t_hit - t_a)
+        x_bwd = bx - vx_out * (t_b - t_hit)
+        y_bwd = by - vy_out * (t_b - t_hit)
         x_hit = w_a * x_fwd + w_b * x_bwd
         y_hit = w_a * y_fwd + w_b * y_bwd
         f_hit = int(round(t_hit * eff_fps))
 
         # Downward->upward reversal cannot be caused by gravity; otherwise require player proximity
-        is_upward_return = float(v_in[1]) > 40.0 and float(v_out[1]) < -60.0
-        if not is_upward_return and player_tracks:
-            min_dist = _min_player_reach_distance(x_hit, y_hit, f_hit, player_tracks, max_frame_gap=max_gap)
+        is_upward_return = vy_in > 40.0 and vy_out < -60.0
+        if not is_upward_return and track_index is not None:
+            min_dist = _min_player_reach_distance(
+                x_hit,
+                y_hit,
+                f_hit,
+                _slice_player_tracks(track_index, f_hit, max_gap),
+                max_frame_gap=max_gap,
+            )
             if min_dist is not None and min_dist > 230.0:
                 continue
 
         score = (dv_mag / 1000.0 + (dir_change_deg / 180.0) * 0.80 + (0.40 if is_upward_return else 0.0)) * 0.92
-        attack_angle_deg = math.degrees(math.atan2(float(v_out[1]), max(1e-3, abs(float(v_out[0])))))
+        attack_angle_deg = math.degrees(math.atan2(vy_out, max(1e-3, abs(vx_out))))
         candidates.append({
             "traj_idx": idx,
             "frame_idx": f_hit,
@@ -887,26 +967,33 @@ def detect_rally_strokes(
 
     # Opening serve anchoring: when the first tracked flight starts well before the first reversal
     p0 = traj[0]
-    t0 = float(p0["timestamp"])
+    t0 = timestamps[0]
     if kept and (float(kept[0]["timestamp"]) - t0) >= 0.20:
-        init_seg = [p for p in traj if 0.0 <= (float(p["timestamp"]) - t0) <= 0.28]
-        if len(init_seg) >= 2:
-            dt0 = max(1e-3, float(init_seg[-1]["timestamp"]) - t0)
-            v0 = np.array([
-                float(init_seg[-1]["x"]) - float(p0["x"]),
-                float(init_seg[-1]["y"]) - float(p0["y"]),
-            ]) / dt0
-            spd0 = float(np.linalg.norm(v0))
+        init_hi = min(n_traj, bisect_right(timestamps, t0 + 0.28 + 1e-9))
+        while init_hi > 0 and (timestamps[init_hi - 1] - t0) > 0.28:
+            init_hi -= 1
+        if init_hi >= 2:
+            init_last = traj[init_hi - 1]
+            dt0 = max(1e-3, timestamps[init_hi - 1] - t0)
+            vx0 = (float(init_last["x"]) - float(p0["x"])) / dt0
+            vy0 = (float(init_last["y"]) - float(p0["y"])) / dt0
+            spd0 = math.hypot(vx0, vy0)
             if spd0 >= 80.0:
                 recv_role = _match_player_role_for_stroke(
                     kept[0]["x"],
                     kept[0]["y"],
                     kept[0]["frame_idx"],
-                    player_tracks,
+                    _slice_player_tracks(track_index, kept[0]["frame_idx"], max_gap),
                     max_frame_gap=max_gap,
                 )
                 server_role = "far" if recv_role == "near" else ("near" if recv_role == "far" else "unknown")
-                server_box = _lookup_player_box(int(p0["frame_idx"]), server_role, player_tracks, max_frame_gap=max_gap + 15)
+                p0_f = int(p0["frame_idx"])
+                server_box = _lookup_player_box(
+                    p0_f,
+                    server_role,
+                    _slice_player_tracks(track_index, p0_f, max_gap + 15),
+                    max_frame_gap=max_gap + 15,
+                )
                 if server_box is not None:
                     sx_anc = 0.5 * (server_box[0] + server_box[2])
                     sy_anc = 0.5 * (server_box[1] + server_box[3])
@@ -925,7 +1012,7 @@ def detect_rally_strokes(
                     "y": round(sy_anc, 1),
                     "direction_change_deg": 0.0,
                     "post_speed_px_s": round(spd0, 1),
-                    "attack_angle_deg": round(math.degrees(math.atan2(float(v0[1]), max(1e-3, abs(float(v0[0]))))), 1),
+                    "attack_angle_deg": round(math.degrees(math.atan2(vy0, max(1e-3, abs(vx0)))), 1),
                     "score": 1.0,
                     "forced_role": server_role,
                     "is_opening_serve": True,
@@ -945,13 +1032,29 @@ def detect_rally_strokes(
                 item["x"],
                 item["y"],
                 item["frame_idx"],
-                player_tracks,
+                _slice_player_tracks(track_index, item["frame_idx"], max_gap),
                 max_frame_gap=max_gap,
                 prev_role=prev_r,
             )
         roles.append(r)
         if r in ("near", "far"):
             prev_r = r
+
+    def _proj_air(px: float, py: float, z_m: float = 1.6) -> Optional[Tuple[float, float]]:
+        if court_world is None:
+            return None
+        try:
+            if hasattr(court_world, "project_pixel_at_height"):
+                xm, ym = court_world.project_pixel_at_height(px, py, z_m=z_m)
+            elif hasattr(court_world, "project_foot_to_court"):
+                xm, ym = court_world.project_foot_to_court(px, py)
+            else:
+                return None
+            if math.isfinite(xm) and math.isfinite(ym):
+                return (round(float(xm), 2), round(float(ym), 2))
+        except Exception:
+            return None
+        return None
 
     strokes: List[Dict[str, Any]] = []
     type_counts: Dict[str, int] = {}
@@ -967,26 +1070,14 @@ def detect_rally_strokes(
         arc_height_px: Optional[float] = None
         if next_item is not None:
             flight_time_s = round(max(0.05, float(next_item["timestamp"]) - float(item["timestamp"])), 2)
-            arc_height_px = _compute_arc_height_px(smoothed_traj, float(item["timestamp"]), float(next_item["timestamp"]))
-
-        def _proj_air(px: float, py: float, z_m: float = 1.6) -> Optional[Tuple[float, float]]:
-            if court_world is None:
-                return None
-            try:
-                if hasattr(court_world, "project_pixel_at_height"):
-                    xm, ym = court_world.project_pixel_at_height(px, py, z_m=z_m)
-                elif hasattr(court_world, "project_foot_to_court"):
-                    xm, ym = court_world.project_foot_to_court(px, py)
-                else:
-                    return None
-                if math.isfinite(xm) and math.isfinite(ym):
-                    return (round(float(xm), 2), round(float(ym), 2))
-            except Exception:
-                return None
-            return None
+            arc_height_px = _compute_arc_height_px(
+                smoothed_traj, float(item["timestamp"]), float(next_item["timestamp"]), _timestamps=full_timestamps
+            )
 
         # Striker origin on floor plane (prefer striker's foot anchor, fallback to 3D ray at z=1.6m)
-        origin_xy = _lookup_player_court_pos(item["frame_idx"], role, player_tracks, court_world, max_gap)
+        origin_xy = _lookup_player_court_pos(
+            item["frame_idx"], role, _slice_player_tracks(track_index, item["frame_idx"], max_gap), court_world, max_gap
+        )
         if origin_xy is None:
             origin_xy = _proj_air(item["x"], item["y"], z_m=1.6)
         origin_pt = {"x_m": origin_xy[0], "y_m": origin_xy[1]} if origin_xy is not None else None
@@ -995,11 +1086,12 @@ def detect_rally_strokes(
         # Prefer the RECEIVING player's foot position at next contact (zero aerial parallax!)
         landing_xy: Optional[Tuple[float, float]] = None
         if next_item is not None:
+            next_tracks = _slice_player_tracks(track_index, next_item["frame_idx"], max_gap)
             opp_role = "far" if role == "near" else ("near" if role == "far" else None)
             if opp_role:
-                landing_xy = _lookup_player_court_pos(next_item["frame_idx"], opp_role, player_tracks, court_world, max_gap)
+                landing_xy = _lookup_player_court_pos(next_item["frame_idx"], opp_role, next_tracks, court_world, max_gap)
             if landing_xy is None and next_role in ("near", "far"):
-                landing_xy = _lookup_player_court_pos(next_item["frame_idx"], next_role, player_tracks, court_world, max_gap)
+                landing_xy = _lookup_player_court_pos(next_item["frame_idx"], next_role, next_tracks, court_world, max_gap)
             if landing_xy is None:
                 landing_xy = _proj_air(next_item["x"], next_item["y"], z_m=1.6)
         else:

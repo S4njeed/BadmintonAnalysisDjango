@@ -28,6 +28,7 @@ from .services.ollama_feedback_service import (
     generate_feedback,
     parse_coaching_feedback,
 )
+from .services.shot_catalog import get_stroke_family_css_class
 from .services.shuttle_trajectory_service import STROKE_TYPE_LABELS
 from .services.video_analysis_app import DjangoVideoAnalysisApp
 
@@ -37,12 +38,51 @@ logger = logging.getLogger(__name__)
 ANALYSIS_EXECUTOR = ThreadPoolExecutor(max_workers=max(1, int(os.environ.get('ANALYSIS_MAX_WORKERS', '1'))))
 FEEDBACK_EXECUTOR = ThreadPoolExecutor(max_workers=1)
 
+_VALID_SHOT_TYPES = frozenset(k for k, _ in VideoAnalysis.SHOT_TYPES)
+_VALID_COURT_REGIONS = frozenset(k for k, _ in VideoAnalysis.COURT_REGIONS)
+_VALID_DOMINANT_HANDS = frozenset(k for k, _ in VideoAnalysis.DOMINANT_HAND_CHOICES)
+
 # In-memory live handles paired with DB-persisted AnalysisJob records
 running_analyses = {}
 _running_lock = threading.Lock()
 _active_feedback_ids = set()
 _ORPHAN_JOB_TIMEOUT_SEC = 1800
 _ORPHAN_FEEDBACK_TIMEOUT_SEC = 90
+
+
+def _normalize_shot_filter(raw_value: str) -> str:
+    selected = (raw_value or 'all').strip().lower()
+    return selected if selected == 'all' or selected in _VALID_SHOT_TYPES else 'all'
+
+
+def _submit_feedback_job(analysis_id: int, keyframe_paths: dict) -> None:
+    aid = int(analysis_id)
+    with _running_lock:
+        _active_feedback_ids.add(aid)
+    try:
+        FEEDBACK_EXECUTOR.submit(_run_deferred_feedback, analysis_id, keyframe_paths)
+    except Exception:
+        with _running_lock:
+            _active_feedback_ids.discard(aid)
+        raise
+
+
+def _extract_video_floor_frame(video_path: str, max_frames: int):
+    import cv2
+    from .services.court_calibration_service import extract_static_floor_frame
+
+    cap = cv2.VideoCapture(video_path)
+    frames = []
+    for _ in range(max_frames):
+        ret, frame = cap.read()
+        if not ret or frame is None:
+            break
+        frames.append(frame)
+    cap.release()
+    if not frames:
+        return None
+    floor_frame = extract_static_floor_frame(frames)
+    return floor_frame if floor_frame is not None else frames[0]
 
 
 def _is_rate_limited(key: str, limit: int, window_sec: int) -> bool:
@@ -161,25 +201,31 @@ def analysis_detail(request, analysis_id):
         run_entry and run_entry.get('status') in ('starting', 'running') and not analysis.is_analyzed
     )
 
+    rally_strokes_all = []
     rally_strokes_near = []
     rally_strokes_far = []
-    top_court_zones = []
+    zone_dist = ((summary.get('court_world_3d') or {}).get('zone_distribution')) or {}
+    top_court_zones = (
+        sorted(
+            ((k, v) for k, v in zone_dist.items() if isinstance(v, (int, float))),
+            key=lambda kv: -float(kv[1]),
+        )[:3]
+        if isinstance(zone_dist, dict) and zone_dist
+        else []
+    )
     if is_game_analysis:
         raw_strokes = (summary.get('rally_analysis') or {}).get('strokes') or []
         for st in raw_strokes:
             if not isinstance(st, dict):
                 continue
-            role = str(st.get('player_role') or '').strip().lower()
+            item = dict(st)
+            item['family_cls'] = get_stroke_family_css_class(str(item.get('stroke_type') or ''))
+            rally_strokes_all.append(item)
+            role = str(item.get('player_role') or '').strip().lower()
             if role == 'near':
-                rally_strokes_near.append(st)
+                rally_strokes_near.append(item)
             elif role == 'far':
-                rally_strokes_far.append(st)
-        zone_dist = ((summary.get('court_world_3d') or {}).get('zone_distribution')) or {}
-        if isinstance(zone_dist, dict) and zone_dist:
-            top_court_zones = sorted(
-                ((k, v) for k, v in zone_dist.items() if isinstance(v, (int, float))),
-                key=lambda kv: -float(kv[1]),
-            )[:3]
+                rally_strokes_far.append(item)
 
     context = {
         'analysis': analysis,
@@ -192,6 +238,7 @@ def analysis_detail(request, analysis_id):
         'is_game_analysis': is_game_analysis,
         'rally_stats': rally_stats,
         'rally_shot_breakdown': rally_shot_breakdown,
+        'rally_strokes_all': rally_strokes_all,
         'rally_strokes_near': rally_strokes_near,
         'rally_strokes_far': rally_strokes_far,
         'top_court_zones': top_court_zones,
@@ -202,10 +249,7 @@ def analysis_detail(request, analysis_id):
 @login_required  # Require login to view history
 def analysis_history(request):
     """Display user's analysis history with shot-type filter, metric previews, and pagination."""
-    selected_shot = (request.GET.get('shot_type') or 'all').strip().lower()
-    valid_shots = dict(VideoAnalysis.SHOT_TYPES)
-    if selected_shot != 'all' and selected_shot not in valid_shots:
-        selected_shot = 'all'
+    selected_shot = _normalize_shot_filter(request.GET.get('shot_type'))
 
     qs = VideoAnalysis.objects.filter(user=request.user).order_by('-created_at', '-id')
     if selected_shot != 'all':
@@ -274,13 +318,13 @@ def start_analysis(request, analysis_id):
     if 'enable_3d_court_world' in payload:
         analysis.enable_3d_court_world = bool(payload['enable_3d_court_world'])
         update_fields.append('enable_3d_court_world')
-    if payload.get('court_region') in dict(VideoAnalysis.COURT_REGIONS):
+    if payload.get('court_region') in _VALID_COURT_REGIONS:
         analysis.court_region = payload['court_region']
         update_fields.append('court_region')
-    if payload.get('dominant_hand') in dict(VideoAnalysis.DOMINANT_HAND_CHOICES):
+    if payload.get('dominant_hand') in _VALID_DOMINANT_HANDS:
         analysis.dominant_hand = payload['dominant_hand']
         update_fields.append('dominant_hand')
-    if payload.get('shot_type') in dict(VideoAnalysis.SHOT_TYPES):
+    if payload.get('shot_type') in _VALID_SHOT_TYPES:
         analysis.shot_type = payload['shot_type']
         update_fields.append('shot_type')
 
@@ -427,15 +471,7 @@ def run_analysis_thread(analysis_id, analyzer, job_id=None):
         if result.get('status') == 'complete':
             summary = result.get('summary') or {}
             if summary.get('status') == 'complete':
-                aid = int(analysis_id)
-                with _running_lock:
-                    _active_feedback_ids.add(aid)
-                try:
-                    FEEDBACK_EXECUTOR.submit(_run_deferred_feedback, analysis_id, result.get('keyframe_paths') or {})
-                except Exception:
-                    with _running_lock:
-                        _active_feedback_ids.discard(aid)
-                    raise
+                _submit_feedback_job(analysis_id, result.get('keyframe_paths') or {})
             if job_id is not None:
                 AnalysisJob.objects.filter(pk=job_id).update(
                     status='completed',
@@ -608,15 +644,7 @@ def regenerate_feedback(request, analysis_id):
             except Exception:
                 continue
 
-    aid = int(analysis.id)
-    with _running_lock:
-        _active_feedback_ids.add(aid)
-    try:
-        FEEDBACK_EXECUTOR.submit(_run_deferred_feedback, analysis.id, keyframe_paths)
-    except Exception:
-        with _running_lock:
-            _active_feedback_ids.discard(aid)
-        raise
+    _submit_feedback_job(analysis.id, keyframe_paths)
     return JsonResponse({'status': 'pending', 'message': 'Regenerating AI coaching feedback...'})
 
 
@@ -768,11 +796,7 @@ def signup(request):
 @login_required
 def detect_court(request, analysis_id):
     """Inspect initial video frames to detect white court lines / top-angle view and propose 4 corners."""
-    import cv2
-    from .services.court_calibration_service import (
-        detect_white_line_court,
-        extract_static_floor_frame,
-    )
+    from .services.court_calibration_service import detect_white_line_court
 
     if _is_rate_limited(f'rl:court:{request.user.id}', limit=15, window_sec=60):
         return JsonResponse({'status': 'error', 'message': 'Too many requests. Please wait a minute.'}, status=429)
@@ -781,20 +805,9 @@ def detect_court(request, analysis_id):
     if not analysis.input_video:
         return JsonResponse({'status': 'error', 'message': 'No input video'}, status=400)
 
-    cap = cv2.VideoCapture(analysis.input_video.path)
-    frames = []
-    for _ in range(45):
-        ret, frame = cap.read()
-        if not ret or frame is None:
-            break
-        frames.append(frame)
-    cap.release()
-    if not frames:
-        return JsonResponse({'status': 'error', 'message': 'Could not read video frame'}, status=500)
-
-    floor_frame = extract_static_floor_frame(frames)
+    floor_frame = _extract_video_floor_frame(analysis.input_video.path, max_frames=45)
     if floor_frame is None:
-        floor_frame = frames[0]
+        return JsonResponse({'status': 'error', 'message': 'Could not read video frame'}, status=500)
     h, w = floor_frame.shape[:2]
     result = detect_white_line_court(floor_frame)
     result['frame_width'] = w
@@ -807,7 +820,6 @@ def detect_court(request, analysis_id):
 def analysis_first_frame(request, analysis_id):
     """Serve clean static floor composite JPEG from initial frames for court calibration."""
     import cv2
-    from .services.court_calibration_service import extract_static_floor_frame
 
     if _is_rate_limited(f'rl:firstframe:{request.user.id}', limit=15, window_sec=60):
         return HttpResponse('Too many requests. Please wait a minute.', status=429)
@@ -816,20 +828,9 @@ def analysis_first_frame(request, analysis_id):
     if not analysis.input_video:
         raise Http404("No input video")
 
-    cap = cv2.VideoCapture(analysis.input_video.path)
-    frames = []
-    for _ in range(30):
-        ret, frame = cap.read()
-        if not ret or frame is None:
-            break
-        frames.append(frame)
-    cap.release()
-    if not frames:
-        raise Http404("Could not read video frame")
-
-    floor_frame = extract_static_floor_frame(frames)
+    floor_frame = _extract_video_floor_frame(analysis.input_video.path, max_frames=30)
     if floor_frame is None:
-        floor_frame = frames[0]
+        raise Http404("Could not read video frame")
     ok, buf = cv2.imencode('.jpg', floor_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
     if not ok:
         raise Http404("Could not encode frame")
@@ -928,7 +929,7 @@ def save_court_calibration(request, analysis_id):
     if court_world_data is not None:
         data['court_world_3d'] = court_world_data
     analysis.analysis_summary = data
-    analysis.court_region = court_region if court_region in dict(VideoAnalysis.COURT_REGIONS) else analysis.court_region
+    analysis.court_region = court_region if court_region in _VALID_COURT_REGIONS else analysis.court_region
     analysis.save(update_fields=['analysis_summary', 'court_region'])
     return JsonResponse({
         'status': 'ok',
@@ -1063,10 +1064,7 @@ def _extract_session_metrics(analysis: VideoAnalysis) -> dict:
 @login_required
 def progress_dashboard(request):
     """Show longitudinal technique, footwork, and shuttle-speed (or rally/match) trends for the current user."""
-    selected_shot = (request.GET.get('shot_type') or 'all').strip().lower()
-    valid_shots = dict(VideoAnalysis.SHOT_TYPES)
-    if selected_shot != 'all' and selected_shot not in valid_shots:
-        selected_shot = 'all'
+    selected_shot = _normalize_shot_filter(request.GET.get('shot_type'))
 
     qs = VideoAnalysis.objects.filter(user=request.user, is_analyzed=True).order_by('created_at', 'id')
     if selected_shot != 'all':

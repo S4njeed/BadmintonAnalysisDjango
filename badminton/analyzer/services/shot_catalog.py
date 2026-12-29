@@ -92,6 +92,21 @@ DEFENSIVE_STROKES: Set[str] = {
     "defensive_lift", "block", "lob", "clear",
 }
 
+_ATTACK_FAMILY = frozenset(SMASH_STROKES | KILL_STROKES)
+_DEEP_FAMILY = frozenset(CLEAR_STROKES | {"lift", "defensive_lift", "lob"})
+_SOFT_FAMILY = frozenset(DROP_STROKES | NET_STROKES | {"block"})
+
+
+def get_stroke_family_css_class(stroke_type: str) -> str:
+    """Return the rally timeline CSS family class for a shot slug."""
+    if stroke_type in _ATTACK_FAMILY:
+        return "fam-attack"
+    if stroke_type in _DEEP_FAMILY:
+        return "fam-deep"
+    if stroke_type in _SOFT_FAMILY:
+        return "fam-soft"
+    return "fam-flat"
+
 # Biomechanical phase targets (elbow/grip angle, shoulder elevation, tolerance in deg).
 # Exact legacy values preserved for 'smash', 'clear', and 'drop_shot'.
 SHOT_THRESHOLDS: Dict[str, Dict[str, Dict[str, int]]] = {

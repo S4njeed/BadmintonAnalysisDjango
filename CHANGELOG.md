@@ -10,6 +10,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.13.3] - 2026-12-29
+
+### Fixed
+- **Duplicate `TrackNetV6Tracker.reset()` state-leak bug (`tracknet_service.py`):** Removed the stale duplicate `reset()` definition that shadowed the complete one and skipped resetting `hysteresis_recoveries`, `_last_det`, and `_last_vel`.
+
+### Changed
+- **Dead code & unused CSS cleanup (`models.py`, `badminton_pose_estimator.py`, `ollama_feedback_service.py`, `test_upgrades.py`, `base.html`):** Removed unused imports (`settings`, `os`, `threading`, `detect_net_in_frame`), the unreferenced `_build_keyframe_triptych` helper, duplicate CSS declarations, and legacy unused classes (`.key-frame-container`, `.key-frame-img`, `.analysis-heading`).
+- **DRY consolidation (`shot_catalog.py`, `views.py`, `analysis_detail.html`):** Added `get_stroke_family_css_class()` to eliminate three duplicated 18-clause template conditionals, cached `_VALID_SHOT_TYPES` / `_VALID_COURT_REGIONS` / `_VALID_DOMINANT_HANDS`, and extracted `_normalize_shot_filter()`, `_submit_feedback_job()`, and `_extract_video_floor_frame()`. Unified `top_court_zones` computation and removed the redundant template fallback branch.
+- **Trajectory & rally $O(n^2) \to O(n \log n)$ optimisation (`shuttle_trajectory_service.py`):** Replaced linear window scans in `detect_hit_frame()`, `_compute_arc_height_px()`, and `detect_rally_strokes()` with `bisect_left`/`bisect_right` index slicing, added frame-indexed player track slicing (`_build_player_track_index` / `_slice_player_tracks`), consolidated reversal math and gravity-apex rejection into shared scalar helpers (`_reversal_kinematics`, `_is_passive_gravity_apex`), hoisted `_proj_air`, and moved the inline `shot_catalog` import to top-level. Benchmarked **22.5× faster** (`99.83 ms → 4.43 ms`) on the 944-point Analysis #19 trajectory with identical output (`EXACT_MATCH=True`).
+
+### Removed
+- **Unused dependency (`requirements.txt`, `.github/workflows/ci.yml`):** Removed `scikit-learn` (zero imports across the repository and not required by runtime or training packages).
+
+---
+
 ## [2.13.2] - 2026-12-29
 
 ### Changed

@@ -189,16 +189,6 @@ class TrackNetV6Tracker:
             self.is_ready = False
             return False
 
-    def reset(self) -> None:
-        """Reset temporal frame buffer, histories, and trajectory (keeps prepared background)."""
-        self.frame_buffer.clear()
-        self.bgr_history.clear()
-        self.gray_history.clear()
-        self.trajectory.clear()
-        self.prev_gray = None
-        self._last_gray_cache = None
-        self.frame_index = 0
-
     def downscale_bgr(self, frame: np.ndarray) -> np.ndarray:
         """Downscale BGR frame once to TrackNetV6 input size (288x512)."""
         if frame.shape[1] == self.INPUT_WIDTH and frame.shape[0] == self.INPUT_HEIGHT:

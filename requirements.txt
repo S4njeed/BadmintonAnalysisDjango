@@ -10,7 +10,6 @@ rfdetr>=1.13.2
 supervision
 pytorch-wavelets
 scipy
-scikit-learn
 hotcoco
 av
 gunicorn
