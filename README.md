@@ -200,62 +200,71 @@ CI runs automatically via [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 </div>
 
 ```mermaid
-flowchart TD
-    subgraph Client["Client Layer (Browser UI)"]
-        UI["Django Templates & Dashboard"]
-        Player["Plyr Video Player + HTTP 206 Scrubbing (-1f / +1f)"]
-        Canvas["Interpolated Overlay Canvas (Skeleton, Shuttle, HUD, Court)"]
-        CourtSVG["BWF Court SVG + Split Near/Far Rally Timeline"]
+%%{init: {'theme': 'neutral', 'flowchart': {'curve': 'basis', 'nodeSpacing': 32, 'rankSpacing': 42}}}%%
+flowchart TB
+    subgraph Client["1. Browser Client"]
+        direction LR
+        Upload("Upload Form & Shot Mode Setup")
+        Dashboard("Review Dashboard: Plyr, Canvas Overlay & BWF Rally Map")
     end
 
-    subgraph Web["Web & Security Layer (Django 5)"]
-        Sec["Auth, IDOR Scoping, CSRF, CSP, Rate Limiting"]
-        Views["Views, Shot Catalog (30 Modes) & Media Range Server"]
-        Pools["Bounded Worker Pools (ANALYSIS_EXECUTOR & FEEDBACK_EXECUTOR)"]
+    subgraph Core["2. Django 5 Core"]
+        direction LR
+        Web("Web Layer: Auth, IDOR, CSRF, CSP, 30 Shot Modes & HTTP 206 Range")
+        Worker("Job Layer: AnalysisJob Queue & Bounded Executors")
     end
 
-    subgraph Pipeline["Single-Pass Vision & Physics Pipeline"]
-        Decode["Single-Pass Video Decode (cap.grab + H.264 Stream Copy)"]
-        Pose["RF-DETR Nano (Person) -> InstantHMR v1.1 ONNX + 1-Euro Filter"]
-        Shuttle["TrackNetV6 Batched + RF-DETR Nano Shuttle Fallback"]
-        Physics["6-State Kalman + Parabolic RANSAC -> O(n log n) Hit & Rally Segmentation"]
-        Court3D["Optional 3D Court World (White-Line / 4-Point solvePnP IPPE)"]
+    subgraph Pipeline["3. Single-Pass Vision & Physics Pipeline"]
+        direction TB
+        Decode("Single-Pass Decode (cap.grab + H.264 Stream Copy)")
+        subgraph Models["Parallel Analysis Stages"]
+            direction LR
+            Pose("3D Pose: RF-DETR Nano -> InstantHMR v1.1 ONNX")
+            Shuttle("Shuttle: TrackNetV6 + RF-DETR Nano Fallback")
+            Court("3D Court: White-Line / 4-Point solvePnP IPPE")
+        end
+        Physics("Physics Synthesis: Kalman + RANSAC · O(n log n) Rally Segmentation")
+        Decode --> Pose
+        Decode --> Shuttle
+        Decode --> Court
+        Pose --> Physics
+        Shuttle --> Physics
+        Court --> Physics
     end
 
-    subgraph Data["Persistence & Async AI Coaching"]
-        DB["SQLite DB (VideoAnalysis & AnalysisJob)"]
-        Media["SHA-256 Deduplicated Media Storage"]
-        PreDiag["Deterministic Pre-Diagnosis + 3 Keyframes"]
-        LLM["Local Qwen3.5-4B Vision (llama-server + mmproj / Ollama Fallback)"]
-        Report["Structured Coaching Report (/analysis-feedback/)"]
+    subgraph Persistence["4. Storage & Async AI Coaching"]
+        direction LR
+        DB[("SQLite DB (VideoAnalysis · AnalysisJob)")]
+        Media[("Media Store (SHA-256 H.264 & Keyframes)")]
+        Coach(["Local Qwen3.5-4B Vision (llama-server / Ollama)"])
     end
 
-    UI --> Sec
-    Player --> Views
-    Canvas --> UI
-    CourtSVG --> UI
-    Sec --> Views
-    Views --> DB
-    Views --> Media
-    Views --> Pools
-
-    Pools --> Decode
-    Decode --> Pose
-    Decode --> Shuttle
-    Decode --> Court3D
-    Pose --> Physics
-    Shuttle --> Physics
-    Court3D --> Physics
-    Physics --> DB
+    Upload --> Web
+    Web --> DB
+    Web --> Media
+    Web --> Worker
+    Worker --> Decode
     Decode --> Media
+    Physics --> DB
+    Worker -.->|async| Coach
+    Media -.->|3 keyframes| Coach
+    Coach -.->|structured report| DB
+    DB -.->|poll| Dashboard
+    Media -.->|HTTP 206| Dashboard
 
-    Pools --> PreDiag
-    DB --> PreDiag
-    Media --> PreDiag
-    PreDiag --> LLM
-    LLM --> Report
-    Report --> DB
-    Report --> UI
+    style Client fill:none,stroke:#64748b,stroke-dasharray:4 4
+    style Core fill:none,stroke:#64748b,stroke-dasharray:4 4
+    style Pipeline fill:none,stroke:#64748b,stroke-dasharray:4 4
+    style Models fill:none,stroke:#94a3b8,stroke-dasharray:2 2
+    style Persistence fill:none,stroke:#64748b,stroke-dasharray:4 4
+
+    classDef surface fill:#f8fafc,stroke:#94a3b8,stroke-width:1px,color:#0f172a
+    classDef accent fill:#f0fdfa,stroke:#44655F,stroke-width:2px,color:#0f172a
+    classDef store fill:#f1f5f9,stroke:#475569,stroke-width:1.5px,color:#0f172a
+
+    class Upload,Dashboard,Web,Worker,Decode,Pose,Shuttle,Court surface
+    class Physics,Coach accent
+    class DB,Media store
 ```
 
 <div align="center">
