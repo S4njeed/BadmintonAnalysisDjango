@@ -148,10 +148,10 @@
                 </div>
             {% endif %}
             {% if parsed_feedback.footwork %}
-                <p style="margin-top: 12px;"><strong>Footwork &amp; Court Positioning:</strong> {{ parsed_feedback.footwork }}</p>
+                <p style="margin-top: 12px;"><strong>{% if parsed_feedback.mode == 'rally' or analysis.shot_type == 'game_analysis' %}Court Positioning &amp; Coverage{% else %}Footwork &amp; Court Positioning{% endif %}:</strong> {{ parsed_feedback.footwork }}</p>
             {% endif %}
             {% if parsed_feedback.adjustments %}
-                <p style="margin-bottom: 4px;"><strong>Priority Key Adjustments:</strong></p>
+                <p style="margin-bottom: 4px;"><strong>{% if parsed_feedback.mode == 'rally' or analysis.shot_type == 'game_analysis' %}Priority Tactical Adjustments{% else %}Priority Key Adjustments{% endif %}:</strong></p>
                 <ol>
                     {% for item in parsed_feedback.adjustments %}
                     <li>{{ item }}</li>

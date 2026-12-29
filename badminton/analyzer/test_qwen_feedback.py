@@ -351,3 +351,97 @@ class AnalysisDetailContextTests(TestCase):
         self.assertTrue(any("stance_width_ok" in s for s in strengths))
         self.assertTrue(any("hip_shoulder_coil_ok" in s for s in strengths))
         self.assertFalse(any("narrow_stance" in f for f in flags))
+
+    @mock.patch("analyzer.services.ollama_feedback_service.requests.post")
+    def test_rallylens_game_analysis_uses_rally_prompt_payload_and_parser(self, mock_post):
+        from analyzer.services.ollama_feedback_service import (
+            RALLY_SYSTEM_PROMPT,
+            is_rally_analysis,
+        )
+
+        mock_resp = mock.Mock()
+        mock_resp.json.return_value = {
+            "choices": [{
+                "message": {
+                    "content": (
+                        "Overall Assessment: High-tempo 16-stroke exchange dominated by midcourt replies.\n"
+                        "Rally Breakdown:\n"
+                        "- Shot Selection & Tempo: 5 smashes and 3 defensive lifts across 41.12s (2.57s/shot).\n"
+                        "- Depth & Placement: 60% midcourt depth with 75% straight shots.\n"
+                        "- Pressure & Transitions: Near player forced lifts after early smash sequence.\n"
+                        "Court Positioning & Coverage: Near player anchored midcourt right with wide spacing.\n"
+                        "Tactical Adjustments:\n"
+                        "1. Push clears deeper past 4.5m to avoid midcourt exposure.\n"
+                        "2. Mix in cross-court drops to disrupt straight-line anticipation.\n"
+                        "3. Tighten front-court net shots to stretch the opponent vertically.\n"
+                        "Practice Drill: 2-vs-1 lift-drop-smash pattern, 12 shuttles per set."
+                    )
+                }
+            }]
+        }
+        mock_resp.raise_for_status.return_value = None
+        mock_post.return_value = mock_resp
+
+        rally_summary = {
+            "status": "complete",
+            "shot_type": "game_analysis",
+            "video_fps": 25.0,
+            "angles": {"pre_hit": 142.4, "hit": 152.2, "follow_through": 130.7},
+            "ideal_angles": {"pre_hit": 90.0, "hit": 165.0, "follow_through": 150.0},
+            "angle_differences": {"pre_hit": 52.4, "hit": -12.8, "follow_through": -19.3},
+            "timing": {"preparation_time": 0.4, "follow_through_time": 16.68},
+            "footwork_3d": {"phases": {"hit": {"stance_width_m": 1.0}}},
+            "court_calibration": {"court_region": "full", "homography": [[1, 0, 0], [0, 1, 0], [0, 0, 1]]},
+            "court_world_3d": {
+                "enabled": True,
+                "dominant_zone": "Midcourt Right",
+                "zone_distribution": {"Midcourt Right": 65.0, "Rear Left": 35.0},
+                "footwork_travel_m": 12.4,
+                "extrapolated_lines": [{"x1": 0, "y1": 0, "x2": 10, "y2": 10}],
+                "player_trail": [{"x_m": 3.0, "y_m": 9.0}],
+            },
+            "rally_analysis": {
+                "stroke_count": 4,
+                "rally_duration_s": 8.0,
+                "players_detected": 2,
+                "stroke_type_counts": {"serve": 1, "smash": 1, "defensive_lift": 1, "drive": 1},
+                "strokes": [
+                    {"stroke_index": 1, "player_role": "near", "stroke_type": "serve", "target_depth_m": 2.9, "target_depth_band": "mid", "direction": "straight"},
+                    {"stroke_index": 2, "player_role": "far", "stroke_type": "smash", "target_depth_m": 3.1, "target_depth_band": "mid", "direction": "straight"},
+                    {"stroke_index": 3, "player_role": "near", "stroke_type": "defensive_lift", "target_depth_m": 5.1, "target_depth_band": "deep", "direction": "straight"},
+                    {"stroke_index": 4, "player_role": "far", "stroke_type": "drive", "target_depth_m": 2.5, "target_depth_band": "mid", "direction": "cross"},
+                ],
+                "landing_points": [{"x_m": 2.0, "y_m": 4.0}],
+                "player_positions_by_role": {"near": [{"x_m": 3.0, "y_m": 9.0}]},
+            },
+        }
+        self.assertTrue(is_rally_analysis(rally_summary))
+        self.assertTrue(needs_coaching_cue(rally_summary))
+
+        output = generate_feedback(rally_summary)
+        mock_post.assert_called_once()
+        req_payload = mock_post.call_args[1]["json"]
+        self.assertEqual(req_payload["messages"][0]["content"], RALLY_SYSTEM_PROMPT)
+        self.assertNotEqual(req_payload["messages"][0]["content"], SYSTEM_PROMPT)
+
+        user_json = json.loads(req_payload["messages"][1]["content"])
+        for forbidden in ("angles", "ideal_angles", "angle_differences", "timing", "footwork_3d", "key_frames", "diagnoses"):
+            self.assertNotIn(forbidden, user_json)
+        self.assertIn("rally_diagnoses", user_json)
+        ra = user_json["rally_analysis"]
+        self.assertEqual(ra["stroke_count"], 4)
+        self.assertEqual(ra["avg_stroke_interval_s"], 2.0)
+        self.assertIn("by_player", ra)
+        self.assertIn("depth_distribution", ra)
+        self.assertIn("direction_distribution", ra)
+        self.assertEqual(len(ra["stroke_sequence"]), 4)
+        for raw_key in ("strokes", "landing_points", "player_positions_by_role"):
+            self.assertNotIn(raw_key, ra)
+
+        parsed = parse_coaching_feedback(output)
+        self.assertTrue(parsed["is_structured"])
+        self.assertEqual(parsed["mode"], "rally")
+        self.assertEqual([p["key"] for p in parsed["phases"]], ["shot_selection", "depth_placement", "pressure_transitions"])
+        self.assertIn("midcourt right", parsed["footwork"].lower())
+        self.assertEqual(len(parsed["adjustments"]), 3)
+        self.assertIn("2-vs-1", parsed["drill"])

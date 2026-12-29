@@ -41,6 +41,31 @@ Footwork & Court Positioning: cite InstantHMR 3D lower-body metrics (`footwork_3
 Key Adjustments: 3 short numbered items (1. ... / 2. ... / 3. ...) strictly matching `diagnoses` targets.
 Practice Drill: 1 focused shadow-swing or shuttlecock drill with tempo or rep cue."""
 
+RALLY_SYSTEM_PROMPT = """You are an elite badminton tactical and match analyst evaluating a multi-stroke rally from RallyLens telemetry (`rally_analysis`, `rally_diagnoses`, `court_world_3d`) plus the attached broadcast match snapshots.
+
+CRITICAL GROUNDING RULES:
+1. Analyze RALLY TACTICS ONLY: shot selection, target depth (`front`/`mid`/`deep`, meters from net), straight vs. cross-court variation, tempo/cadence (`avg_stroke_interval_s`), near vs. far player momentum, and court coverage. NEVER mention single-shot elbow angle targets (90/165/150 deg), pre-hit/hit/follow-through swing angles, or single-swing grip mechanics.
+2. Cite exact metrics from `rally_analysis`, `rally_diagnoses`, and `court_world_3d` without inventing match scores, winners, or unmeasured stats.
+3. Plain text only (NO markdown ** or #, no greetings, no questions, always refer to badminton/shuttlecock/racket—never ball, ~170-240 words total, finish every sentence cleanly).
+
+Output using these exact section headers:
+Overall Assessment: 1-2 sentences summarizing rally tempo, attacking vs. defensive balance, and tactical control.
+Rally Breakdown:
+- Shot Selection & Tempo: cite stroke mix (`stroke_type_counts`), attacking vs. defensive ratio, rally duration, and shot cadence (`avg_stroke_interval_s`).
+- Depth & Placement: cite target depth bands (`front`/`mid`/`deep`, average depth in meters) and straight vs. cross-court variation.
+- Pressure & Transitions: trace chronological momentum shifts across `stroke_sequence` and near vs. far player initiative.
+Court Positioning & Coverage: cite `court_world_3d` zone distribution and court travel/coverage across the rally, plus visible spacing from the match snapshots.
+Tactical Adjustments: 3 short numbered tactical adjustments (1. ... / 2. ... / 3. ...) strictly matching `rally_diagnoses`.
+Practice Drill: 1 focused multi-shuttle or tactical rally-pattern drill with a concrete sequence or rep cue."""
+
+_RALLY_ATTACKING_STROKES = {"smash", "net_kill", "push", "drive"}
+_RALLY_DEFENSIVE_STROKES = {"defensive_lift", "block", "lob"}
+
+
+def is_rally_analysis(analysis_summary: Optional[Dict[str, Any]]) -> bool:
+    """Return True when analysis_summary represents a multi-stroke RallyLens game_analysis clip."""
+    return isinstance(analysis_summary, dict) and str(analysis_summary.get("shot_type") or "").strip().lower() == "game_analysis"
+
 # Shot phase tolerances matching BadmintonVideoTracker.SHOT_THRESHOLDS
 SHOT_TOLERANCES: Dict[str, Dict[str, float]] = {
     'smash': {'pre_hit': 12.0, 'hit': 12.0, 'follow_through': 12.0},
@@ -150,7 +175,11 @@ def needs_coaching_cue(analysis_summary: Dict[str, Any]) -> bool:
     """
     Threshold gate: call the LLM when any elbow, shoulder, timing, or 3D footwork
     metric falls outside target ranges, skipping only genuinely clean shots.
+    Always runs tactical feedback for RallyLens game_analysis clips.
     """
+    if is_rally_analysis(analysis_summary):
+        return True
+
     if analysis_summary.get("within_threshold") is False:
         return True
 
@@ -344,11 +373,222 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
     return diagnoses
 
 
+def build_rally_tactical_summary(analysis_summary: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Aggregate compact tactical rally telemetry from rally_analysis.strokes
+    while omitting raw frame/coordinate arrays.
+    """
+    raw_rally = analysis_summary.get("rally_analysis")
+    if not isinstance(raw_rally, dict):
+        return {}
+
+    raw_strokes = raw_rally.get("strokes") if isinstance(raw_rally.get("strokes"), list) else []
+    stroke_count = raw_rally.get("stroke_count")
+    if not isinstance(stroke_count, (int, float)):
+        stroke_count = len(raw_strokes)
+    stroke_count = int(stroke_count)
+
+    rally_dur = raw_rally.get("rally_duration_s")
+    avg_interval = raw_rally.get("avg_stroke_interval_s")
+    if not isinstance(avg_interval, (int, float)) and isinstance(rally_dur, (int, float)) and stroke_count > 0:
+        avg_interval = round(float(rally_dur) / float(stroke_count), 2)
+    elif isinstance(avg_interval, (int, float)):
+        avg_interval = round(float(avg_interval), 2)
+
+    by_player: Dict[str, Dict[str, Any]] = {}
+    player_depths: Dict[str, List[float]] = {}
+    depth_counts = {"front": 0, "mid": 0, "deep": 0}
+    all_depths: List[float] = []
+    dir_counts = {"straight": 0, "cross": 0}
+    sequence: List[str] = []
+
+    for idx, st in enumerate(raw_strokes, start=1):
+        if not isinstance(st, dict):
+            continue
+        s_idx = int(st.get("stroke_index") or idx)
+        role = str(st.get("player_role") or "unknown").strip().lower()
+        s_type = str(st.get("stroke_type") or "unknown").strip().lower()
+        band = str(st.get("target_depth_band") or "").strip().lower()
+        depth_m = st.get("target_depth_m")
+        direction = str(st.get("direction") or "").strip().lower()
+
+        if role in ("near", "far"):
+            bucket = by_player.setdefault(role, {"strokes": 0, "attacking": 0, "defensive": 0, "neutral": 0})
+            bucket["strokes"] += 1
+            if s_type in _RALLY_ATTACKING_STROKES:
+                bucket["attacking"] += 1
+            elif s_type in _RALLY_DEFENSIVE_STROKES:
+                bucket["defensive"] += 1
+            else:
+                bucket["neutral"] += 1
+            if isinstance(depth_m, (int, float)):
+                player_depths.setdefault(role, []).append(float(depth_m))
+
+        if band in depth_counts:
+            depth_counts[band] += 1
+        if isinstance(depth_m, (int, float)):
+            all_depths.append(float(depth_m))
+        if direction in dir_counts:
+            dir_counts[direction] += 1
+
+        if len(sequence) < 20:
+            depth_part = f"->{band}({float(depth_m):.1f}m)" if (band and isinstance(depth_m, (int, float))) else (f"->{band}" if band else "")
+            dir_part = f" {direction}" if direction else ""
+            sequence.append(f"#{s_idx} {role} {s_type}{depth_part}{dir_part}")
+
+    for role, bucket in by_player.items():
+        depths = player_depths.get(role) or []
+        if depths:
+            bucket["avg_target_depth_m"] = round(sum(depths) / len(depths), 2)
+
+    depth_total = sum(depth_counts.values())
+    depth_distribution: Dict[str, Any] = {}
+    if depth_total > 0:
+        for k in ("front", "mid", "deep"):
+            depth_distribution[k] = {
+                "count": depth_counts[k],
+                "pct": round(100.0 * depth_counts[k] / depth_total, 1),
+            }
+    if all_depths:
+        depth_distribution["avg_target_depth_m"] = round(sum(all_depths) / len(all_depths), 2)
+
+    dir_total = sum(dir_counts.values())
+    direction_distribution: Dict[str, Any] = {}
+    if dir_total > 0:
+        for k in ("straight", "cross"):
+            direction_distribution[k] = {
+                "count": dir_counts[k],
+                "pct": round(100.0 * dir_counts[k] / dir_total, 1),
+            }
+
+    summary: Dict[str, Any] = {"stroke_count": stroke_count}
+    if isinstance(rally_dur, (int, float)):
+        summary["rally_duration_s"] = round(float(rally_dur), 2)
+    players_detected = raw_rally.get("players_detected")
+    if isinstance(players_detected, (int, float)):
+        summary["players_detected"] = int(players_detected)
+    if avg_interval is not None:
+        summary["avg_stroke_interval_s"] = avg_interval
+    counts = raw_rally.get("stroke_type_counts")
+    if isinstance(counts, dict) and counts:
+        summary["stroke_type_counts"] = counts
+    if by_player:
+        summary["by_player"] = by_player
+    if depth_distribution:
+        summary["depth_distribution"] = depth_distribution
+    if direction_distribution:
+        summary["direction_distribution"] = direction_distribution
+    if sequence:
+        summary["stroke_sequence"] = sequence
+    return summary
+
+
+def build_rally_diagnoses(
+    rally_summary: Dict[str, Any],
+    analysis_summary: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Deterministically flag tactical patterns, tempo, and coverage from RallyLens aggregates."""
+    diagnoses: Dict[str, Any] = {}
+    flags: List[str] = []
+    strengths: List[str] = []
+
+    depth_dist = rally_summary.get("depth_distribution") or {}
+    mid_pct = (depth_dist.get("mid") or {}).get("pct")
+    deep_pct = (depth_dist.get("deep") or {}).get("pct")
+    front_pct = (depth_dist.get("front") or {}).get("pct")
+    if isinstance(mid_pct, (int, float)) and mid_pct >= 50.0:
+        flags.append(f"midcourt_exposure ({mid_pct:.1f}% of shots land midcourt — push opponents deeper or tighter to the net)")
+    if isinstance(deep_pct, (int, float)) and deep_pct < 20.0:
+        flags.append(f"low_deep_pressure ({deep_pct:.1f}% deep shots — lift/clear deeper to push opponents back)")
+    if isinstance(front_pct, (int, float)):
+        if front_pct <= 10.0:
+            flags.append(f"underused_front_court ({front_pct:.1f}% front-court shots — mix in drops or net shots to stretch vertically)")
+        elif front_pct >= 20.0:
+            strengths.append(f"active_front_court_pressure ({front_pct:.1f}% front-court shots)")
+
+    dir_dist = rally_summary.get("direction_distribution") or {}
+    straight_pct = (dir_dist.get("straight") or {}).get("pct")
+    cross_pct = (dir_dist.get("cross") or {}).get("pct")
+    if isinstance(straight_pct, (int, float)) and straight_pct >= 75.0:
+        flags.append(f"predictable_direction ({straight_pct:.1f}% straight shots — add cross-court variation to disrupt anticipation)")
+    elif isinstance(cross_pct, (int, float)) and cross_pct >= 75.0:
+        flags.append(f"predictable_direction ({cross_pct:.1f}% cross-court shots — anchor more straight replies to cut angles)")
+    elif isinstance(straight_pct, (int, float)) and isinstance(cross_pct, (int, float)):
+        strengths.append(f"balanced_direction ({straight_pct:.1f}% straight / {cross_pct:.1f}% cross)")
+
+    avg_int = rally_summary.get("avg_stroke_interval_s")
+    if isinstance(avg_int, (int, float)):
+        if avg_int < 1.2:
+            diagnoses["rally_tempo"] = f"fast ({avg_int:.2f}s/shot)"
+        elif avg_int <= 2.2:
+            diagnoses["rally_tempo"] = f"balanced ({avg_int:.2f}s/shot)"
+        else:
+            diagnoses["rally_tempo"] = f"extended ({avg_int:.2f}s/shot)"
+
+    by_player = rally_summary.get("by_player") or {}
+    if by_player:
+        balance: Dict[str, Any] = {}
+        for role, b in by_player.items():
+            balance[role] = {
+                "strokes": b.get("strokes", 0),
+                "attacking": b.get("attacking", 0),
+                "defensive": b.get("defensive", 0),
+            }
+        diagnoses["attack_defense_balance"] = balance
+
+    cw = analysis_summary.get("court_world_3d")
+    if isinstance(cw, dict):
+        coverage: Dict[str, Any] = {}
+        if cw.get("dominant_zone"):
+            coverage["dominant_zone"] = cw["dominant_zone"]
+        if isinstance(cw.get("zone_distribution"), dict) and cw["zone_distribution"]:
+            coverage["zone_distribution"] = cw["zone_distribution"]
+        if isinstance(cw.get("footwork_travel_m"), (int, float)):
+            coverage["footwork_travel_m"] = round(float(cw["footwork_travel_m"]), 2)
+        if coverage:
+            diagnoses["court_coverage"] = coverage
+
+    if flags:
+        diagnoses["tactical_flags"] = flags
+    if strengths:
+        diagnoses["tactical_strengths"] = strengths
+    return diagnoses
+
+
 def prepare_metrics_payload(analysis_summary: Dict[str, Any]) -> Dict[str, Any]:
     """
     Extract compact pre-calculated summary metrics from analysis_summary,
     stripping raw frame-by-frame coordinate arrays and attaching deterministic diagnoses.
+    For RallyLens game_analysis clips, emits a dedicated tactical payload omitting
+    single-shot elbow/timing/footwork noise.
     """
+    if is_rally_analysis(analysis_summary):
+        payload: Dict[str, Any] = {
+            "status": analysis_summary.get("status", "complete"),
+            "shot_type": "game_analysis",
+        }
+        fps = analysis_summary.get("video_fps")
+        if isinstance(fps, (int, float)):
+            payload["video_fps"] = round(float(fps), 2)
+        court_cal = analysis_summary.get("court_calibration")
+        if isinstance(court_cal, dict) and court_cal.get("court_region"):
+            payload["court_region"] = court_cal["court_region"]
+        cw_raw = analysis_summary.get("court_world_3d")
+        if isinstance(cw_raw, dict):
+            cw_compact = strip_raw_arrays({
+                k: v for k, v in cw_raw.items()
+                if k not in ("phase_positions", "extrapolated_lines", "player_trail")
+            })
+            if cw_compact:
+                payload["court_world_3d"] = cw_compact
+        rally_summary = build_rally_tactical_summary(analysis_summary)
+        if rally_summary:
+            payload["rally_analysis"] = rally_summary
+        rally_diag = build_rally_diagnoses(rally_summary, analysis_summary)
+        if rally_diag:
+            payload["rally_diagnoses"] = rally_diag
+        return payload
+
     cleaned = strip_raw_arrays(analysis_summary)
     if not isinstance(cleaned, dict):
         return {}
@@ -453,7 +693,11 @@ def _encode_keyframes(keyframe_images: Optional[Any]) -> List[str]:
     return encoded
 
 
-def _call_llama_server(minified_json: str, encoded_images: Optional[List[str]] = None) -> str:
+def _call_llama_server(
+    minified_json: str,
+    encoded_images: Optional[List[str]] = None,
+    system_prompt: str = SYSTEM_PROMPT,
+) -> str:
     """Call llama-server OpenAI-compatible chat completions endpoint (multimodal if images provided)."""
     if encoded_images:
         user_content: Any = [{"type": "text", "text": minified_json}]
@@ -470,7 +714,7 @@ def _call_llama_server(minified_json: str, encoded_images: Optional[List[str]] =
     payload = {
         "model": LLAMA_MODEL_ID,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content},
         ],
         "temperature": 0.25,
@@ -496,7 +740,11 @@ def _call_llama_server(minified_json: str, encoded_images: Optional[List[str]] =
     return resp.json()["choices"][0]["message"]["content"].strip()
 
 
-def _call_ollama_chat(minified_json: str, encoded_images: Optional[List[str]] = None) -> str:
+def _call_ollama_chat(
+    minified_json: str,
+    encoded_images: Optional[List[str]] = None,
+    system_prompt: str = SYSTEM_PROMPT,
+) -> str:
     """Fallback call to Ollama /api/chat with thinking disabled and num_ctx=4096."""
     user_msg: Dict[str, Any] = {"role": "user", "content": minified_json}
     if encoded_images:
@@ -505,7 +753,7 @@ def _call_ollama_chat(minified_json: str, encoded_images: Optional[List[str]] = 
     payload = {
         "model": OLLAMA_MODEL_ID,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": system_prompt},
             user_msg,
         ],
         "stream": False,
@@ -536,10 +784,11 @@ def get_coaching_cue(
     cleaned = prepare_metrics_payload(metrics_dict)
     minified_json = json.dumps(cleaned, separators=(",", ":"))
     encoded_images = _encode_keyframes(keyframe_images)
+    system_prompt = RALLY_SYSTEM_PROMPT if is_rally_analysis(metrics_dict) else SYSTEM_PROMPT
     try:
-        return _call_llama_server(minified_json, encoded_images=encoded_images)
+        return _call_llama_server(minified_json, encoded_images=encoded_images, system_prompt=system_prompt)
     except requests.RequestException:
-        return _call_ollama_chat(minified_json, encoded_images=encoded_images)
+        return _call_ollama_chat(minified_json, encoded_images=encoded_images, system_prompt=system_prompt)
 
 
 def generate_feedback(
@@ -568,7 +817,7 @@ def generate_feedback(
 
 _SECTION_PATTERN = re.compile(
     r"(?:^|\n)\s*(?:\*\*|#+\s*)?"
-    r"(Overall Assessment|Phase(?:\s*&\s*Visual)?\s*Breakdown|Footwork(?:\s*&\s*Court Positioning)?|Key Adjustments|Practice Drill)"
+    r"(Overall Assessment|Phase(?:\s*&\s*Visual)?\s*Breakdown|Rally(?:\s*&\s*Tactical)?\s*Breakdown|Footwork(?:\s*&\s*Court Positioning)?|Court Positioning(?:\s*&\s*Coverage)?|Key Adjustments|Tactical Adjustments|Practice Drill)"
     r"\s*(?:\*\*)?\s*:\s*",
     re.IGNORECASE,
 )
@@ -577,17 +826,18 @@ _SECTION_PATTERN = re.compile(
 def parse_coaching_feedback(raw_text: str) -> Dict[str, Any]:
     """
     Parse structured plain-text coaching sections into clean UI buckets
-    (overall assessment, phase cards, footwork summary, numbered adjustments, and drill).
+    (overall assessment, phase/rally cards, footwork/coverage summary, numbered adjustments, and drill).
     """
     text = (raw_text or "").strip()
     if not text:
-        return {"is_structured": False, "raw": ""}
+        return {"is_structured": False, "mode": "shot", "raw": ""}
 
     matches = list(_SECTION_PATTERN.finditer(text))
     if len(matches) < 2:
-        return {"is_structured": False, "raw": text}
+        return {"is_structured": False, "mode": "shot", "raw": text}
 
     buckets: Dict[str, str] = {}
+    is_rally_mode = False
     for idx, match in enumerate(matches):
         header = match.group(1).lower()
         start = match.end()
@@ -595,10 +845,19 @@ def parse_coaching_feedback(raw_text: str) -> Dict[str, Any]:
         body = text[start:end].strip()
         if "overall" in header:
             buckets["overall"] = body
+        elif "rally" in header:
+            is_rally_mode = True
+            buckets["phase_block"] = body
         elif "phase" in header:
             buckets["phase_block"] = body
+        elif "court positioning" in header or "coverage" in header:
+            is_rally_mode = True
+            buckets["footwork"] = body
         elif "footwork" in header:
             buckets["footwork"] = body
+        elif "tactical adjustment" in header:
+            is_rally_mode = True
+            buckets["adjustments_block"] = body
         elif "adjustment" in header:
             buckets["adjustments_block"] = body
         elif "drill" in header:
@@ -608,7 +867,7 @@ def parse_coaching_feedback(raw_text: str) -> Dict[str, Any]:
     phase_block = buckets.get("phase_block", "")
     if phase_block:
         phase_re = re.compile(
-            r"(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(Pre-Hit|Hit|Follow-Through(?:\s*&\s*Timing)?)(?:\*\*)?\s*:\s*",
+            r"(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?(Pre-Hit|Hit|Follow-Through(?:\s*&\s*Timing)?|Shot Selection(?:\s*&\s*Tempo)?|Depth(?:\s*&\s*Placement)?|Pressure(?:\s*&\s*Transitions)?)(?:\*\*)?\s*:\s*",
             re.IGNORECASE,
         )
         p_matches = list(phase_re.finditer(phase_block))
@@ -618,7 +877,21 @@ def parse_coaching_feedback(raw_text: str) -> Dict[str, Any]:
             p_end = p_matches[idx + 1].start() if idx + 1 < len(p_matches) else len(phase_block)
             p_text = phase_block[p_start:p_end].strip()
             low = raw_label.lower()
-            key = "pre_hit" if "pre" in low else ("follow_through" if "follow" in low else "hit")
+            if "shot selection" in low:
+                is_rally_mode = True
+                key = "shot_selection"
+            elif "depth" in low:
+                is_rally_mode = True
+                key = "depth_placement"
+            elif "pressure" in low or "transition" in low:
+                is_rally_mode = True
+                key = "pressure_transitions"
+            elif "pre" in low:
+                key = "pre_hit"
+            elif "follow" in low:
+                key = "follow_through"
+            else:
+                key = "hit"
             phases.append({"key": key, "label": raw_label, "text": p_text})
 
     adjustments: List[str] = []
@@ -638,6 +911,7 @@ def parse_coaching_feedback(raw_text: str) -> Dict[str, Any]:
 
     return {
         "is_structured": True,
+        "mode": "rally" if is_rally_mode else "shot",
         "overall": buckets.get("overall", ""),
         "phases": phases,
         "footwork": buckets.get("footwork", ""),

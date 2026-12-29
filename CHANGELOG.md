@@ -10,6 +10,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.10.2] - 2026-12-29
+
+### Added
+- **Dedicated RallyLens tactical coaching prompt & parser (`ollama_feedback_service.py`):** Added `is_rally_analysis()`, `RALLY_SYSTEM_PROMPT`, `build_rally_tactical_summary()`, and `build_rally_diagnoses()` so `shot_type == 'game_analysis'` clips receive tactical multi-stroke coaching (stroke mix, tempo, target depth bands, straight vs. cross-court variation, near vs. far momentum, and court coverage) instead of the single-shot smash elbow-angle prompt.
+- **RallyLens coaching card labels (`analysis_detail.html`, `print_report.html`):** Added `mode="rally"` card parsing (`shot_selection`, `depth_placement`, `pressure_transitions`), top-border colors, `Qwen3.5-4B · RallyLens` badge, `Court Positioning & Coverage`, and `Priority Tactical Adjustments`.
+- **Tests:** Added `test_rallylens_game_analysis_uses_rally_prompt_payload_and_parser` in `test_qwen_feedback.py` (`88 / 88` tests passing).
+
+### Fixed
+- **Single-shot prompt leakage on RallyLens clips (`ollama_feedback_service.py`):** Excluded noisy single-shot `angles`, `ideal_angles`, `angle_differences`, `timing`, `footwork_3d`, and `key_frames` fields from `game_analysis` LLM payloads (reducing Analysis #19's prompt from `3,641` → `2,711` chars).
+
+---
+
 ## [2.10.1] - 2026-12-29
 
 ### Fixed
