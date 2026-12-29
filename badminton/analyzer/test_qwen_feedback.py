@@ -223,7 +223,7 @@ class Qwen35CoachingTests(SimpleTestCase):
     def test_analysis_detail_template_clean_and_single_panel(self):
         template = get_template("analyzer/analysis_detail.html")
         source = template.template.source
-        self.assertIn("AI Coaching Engine", source)
+        self.assertIn("AI Coaching Breakdown", source)
         for forbidden in ("Gemini", "analysis_data", "Qwen", "InstantHMR", "TrackNet", "RF-DETR", "llama-server", "RallyLens", "Django"):
             self.assertNotIn(forbidden, source)
         self.assertEqual(source.count("toggleCalibrationBtn"), 2)  # 1 button id + 1 JS getElementById
