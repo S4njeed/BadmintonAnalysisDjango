@@ -1101,6 +1101,73 @@ class PersistentJobAndAsyncFeedbackTests(TestCase):
         self.assertTrue(fb_ready["parsed_feedback"]["is_structured"])
         self.assertIn("Good snap", fb_ready["parsed_feedback"]["overall"])
 
+    def test_stale_orphaned_pending_feedback_marks_error_and_strips_rally_arrays(self):
+        from datetime import timedelta
+        from django.contrib.auth.models import User
+        from django.utils import timezone
+        from analyzer.services.ollama_feedback_service import prepare_metrics_payload
+        from analyzer.views import _active_feedback_ids, _running_lock
+
+        user = User.objects.create_user(username="stale_fb_owner", password="StrongTestPassword!99")
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        obj = VideoAnalysis.objects.create(
+            user=user,
+            input_video=SimpleUploadedFile("stale_fb.mp4", mp4, content_type="video/mp4"),
+            output_video=SimpleUploadedFile("stale_fb_out.mp4", mp4, content_type="video/mp4"),
+            shot_type="game_analysis",
+            is_analyzed=True,
+            analysis_summary={
+                "status": "complete",
+                "shot_type": "game_analysis",
+                "ai_feedback": "",
+                "ai_feedback_status": "pending",
+            },
+        )
+        # Backdate updated_at past orphan timeout and ensure not tracked in memory
+        stale_ts = timezone.now() - timedelta(seconds=120)
+        VideoAnalysis.objects.filter(pk=obj.pk).update(updated_at=stale_ts)
+        with _running_lock:
+            _active_feedback_ids.discard(int(obj.id))
+
+        self.client.force_login(user)
+        res = self.client.get(reverse("analyzer:analysis_feedback", args=[obj.id]))
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["status"], "error")
+        self.assertIn("Regenerate AI", data["ai_feedback"])
+
+        obj.refresh_from_db()
+        self.assertEqual(obj.analysis_summary.get("ai_feedback_status"), "error")
+        self.assertIn("Regenerate AI", obj.analysis_summary.get("ai_feedback", ""))
+
+        # Raw rally_analysis and court extrapolated_lines arrays must be stripped from LLM payload
+        payload = prepare_metrics_payload({
+            "status": "complete",
+            "shot_type": "game_analysis",
+            "court_world_3d": {
+                "enabled": True,
+                "dominant_zone": "mid",
+                "extrapolated_lines": [{"x1": 0, "y1": 0, "x2": 100, "y2": 100}] * 20,
+            },
+            "rally_analysis": {
+                "stroke_count": 12,
+                "rally_duration_s": 18.4,
+                "players_detected": 2,
+                "avg_stroke_interval_s": 1.53,
+                "stroke_type_counts": {"smash": 2, "clear": 4, "drive": 6},
+                "strokes": [{"stroke_index": i, "timestamp": float(i)} for i in range(12)],
+                "landing_points": [{"x_m": 2.0, "y_m": 4.0} for _ in range(12)],
+                "player_positions_by_role": {"near": [{"x_m": 3.0, "y_m": 9.0}] * 50},
+            },
+        })
+        ra = payload.get("rally_analysis", {})
+        self.assertEqual(ra.get("stroke_count"), 12)
+        self.assertEqual(ra.get("stroke_type_counts"), {"smash": 2, "clear": 4, "drive": 6})
+        self.assertNotIn("strokes", ra)
+        self.assertNotIn("landing_points", ra)
+        self.assertNotIn("player_positions_by_role", ra)
+        self.assertNotIn("extrapolated_lines", payload.get("court_world_3d", {}))
+
 
 class ShuttleLaunchMetricsTests(TestCase):
     def test_compute_launch_metrics_smash_and_clear(self):

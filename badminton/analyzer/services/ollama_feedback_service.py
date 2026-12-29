@@ -71,6 +71,10 @@ _RAW_ARRAY_KEYS = {
     "raw_detections",
     "smoothed_detections",
     "outliers_rejected",
+    "player_positions_by_role",
+    "landing_points",
+    "strokes",
+    "extrapolated_lines",
 }
 
 

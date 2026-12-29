@@ -35,7 +35,9 @@ FEEDBACK_EXECUTOR = ThreadPoolExecutor(max_workers=1)
 # In-memory live handles paired with DB-persisted AnalysisJob records
 running_analyses = {}
 _running_lock = threading.Lock()
+_active_feedback_ids = set()
 _ORPHAN_JOB_TIMEOUT_SEC = 1800
+_ORPHAN_FEEDBACK_TIMEOUT_SEC = 90
 
 
 def _is_rate_limited(key: str, limit: int, window_sec: int) -> bool:
@@ -327,6 +329,9 @@ def start_analysis(request, analysis_id):
 
 def _run_deferred_feedback(analysis_id: int, keyframe_paths: dict) -> None:
     """Generate local Qwen3.5-4B Vision coaching asynchronously after video/metrics are saved."""
+    aid = int(analysis_id)
+    with _running_lock:
+        _active_feedback_ids.add(aid)
     try:
         analysis = VideoAnalysis.objects.filter(pk=analysis_id).first()
         if analysis is None or not isinstance(analysis.analysis_summary, dict):
@@ -346,6 +351,9 @@ def _run_deferred_feedback(analysis_id: int, keyframe_paths: dict) -> None:
         analysis.save(update_fields=['analysis_summary', 'updated_at'])
     except Exception:
         logger.exception("Unhandled error persisting async AI feedback for analysis %s", analysis_id)
+    finally:
+        with _running_lock:
+            _active_feedback_ids.discard(aid)
 
 
 def run_analysis_thread(analysis_id, analyzer, job_id=None):
@@ -366,7 +374,15 @@ def run_analysis_thread(analysis_id, analyzer, job_id=None):
         if result.get('status') == 'complete':
             summary = result.get('summary') or {}
             if summary.get('status') == 'complete':
-                FEEDBACK_EXECUTOR.submit(_run_deferred_feedback, analysis_id, result.get('keyframe_paths') or {})
+                aid = int(analysis_id)
+                with _running_lock:
+                    _active_feedback_ids.add(aid)
+                try:
+                    FEEDBACK_EXECUTOR.submit(_run_deferred_feedback, analysis_id, result.get('keyframe_paths') or {})
+                except Exception:
+                    with _running_lock:
+                        _active_feedback_ids.discard(aid)
+                    raise
             if job_id is not None:
                 AnalysisJob.objects.filter(pk=job_id).update(
                     status='completed',
@@ -486,6 +502,18 @@ def analysis_feedback(request, analysis_id):
     fb_status = summary.get('ai_feedback_status')
     if not fb_status:
         fb_status = 'ready' if raw_fb else 'pending'
+    if fb_status == 'pending' and not raw_fb:
+        with _running_lock:
+            is_live = int(analysis.id) in _active_feedback_ids
+        age_sec = (timezone.now() - analysis.updated_at).total_seconds()
+        if not is_live and age_sec > _ORPHAN_FEEDBACK_TIMEOUT_SEC:
+            raw_fb = 'Previous AI coaching job was interrupted before finishing. Click Regenerate AI to run it now.'
+            fb_status = 'error'
+            updated_summary = dict(summary)
+            updated_summary['ai_feedback_status'] = 'error'
+            updated_summary['ai_feedback'] = raw_fb
+            analysis.analysis_summary = updated_summary
+            analysis.save(update_fields=['analysis_summary', 'updated_at'])
     parsed = parse_coaching_feedback(raw_fb) if (fb_status == 'ready' and raw_fb) else None
     return JsonResponse({
         'status': fb_status,
@@ -527,7 +555,15 @@ def regenerate_feedback(request, analysis_id):
             except Exception:
                 continue
 
-    FEEDBACK_EXECUTOR.submit(_run_deferred_feedback, analysis.id, keyframe_paths)
+    aid = int(analysis.id)
+    with _running_lock:
+        _active_feedback_ids.add(aid)
+    try:
+        FEEDBACK_EXECUTOR.submit(_run_deferred_feedback, analysis.id, keyframe_paths)
+    except Exception:
+        with _running_lock:
+            _active_feedback_ids.discard(aid)
+        raise
     return JsonResponse({'status': 'pending', 'message': 'Regenerating AI coaching feedback...'})
 
 

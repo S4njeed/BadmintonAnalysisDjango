@@ -10,6 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.10.1] - 2026-12-29
+
+### Fixed
+- **Orphaned pending AI feedback recovery (`views.py`, `analysis_detail.html`):** Tracked in-flight feedback generation IDs in `_active_feedback_ids` (under `_running_lock`). `GET /analysis-feedback/<id>/` now marks stale unowned `pending` jobs (`> 90s` old, e.g. after a server restart or CLI re-run) as `error` with a recovery message so polling stops and `Regenerate AI` becomes clickable. Added a frontend timeout message and `Timed Out` badge when polling exceeds `45` attempts.
+- **Prompt payload bloat on `game_analysis` clips (`ollama_feedback_service.py`):** Added `player_positions_by_role`, `landing_points`, `strokes`, and `extrapolated_lines` to `_RAW_ARRAY_KEYS`, shrinking Analysis #19's JSON prompt from `17,353` chars to `3,641` chars while preserving rally summary counts (`stroke_count`, `stroke_type_counts`, `rally_duration_s`, `players_detected`).
+- **Tests:** Added `test_stale_orphaned_pending_feedback_marks_error_and_strips_rally_arrays` in `test_upgrades.py` (`87 / 87` tests passing).
+
+---
+
 ## [2.10.0] - 2026-12-29
 
 ### Added
