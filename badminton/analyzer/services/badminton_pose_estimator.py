@@ -285,22 +285,79 @@ class MultiPlayerTracker:
         timestamp: float,
         court_world: Any = None,
     ) -> List[Dict[str, Any]]:
-        """Update tracks from [N,4] person boxes and return active player dicts with 'near'/'far' roles."""
+        """
+        Update tracks from [N,4] person boxes and return active player dicts with
+        'near'/'far' roles. When `court_world` is available, filters out off-court
+        non-players (umpires, service/line judges, spectators) and picks at most
+        one player per court half.
+        """
         if boxes is None or len(boxes) == 0:
             self.tracks = [t for t in self.tracks if (int(frame_idx) - t['last_frame']) <= self.max_age_frames]
             return []
 
-        # Keep up to max_players largest/highest-box detections
         arr = np.asarray(boxes, dtype=np.float32)
-        if arr.ndim == 2 and arr.shape[0] > self.max_players:
-            areas = np.maximum(0.0, arr[:, 2] - arr[:, 0]) * np.maximum(0.0, arr[:, 3] - arr[:, 1])
-            keep_idx = np.argsort(areas)[::-1][: self.max_players]
-            arr = arr[keep_idx]
+        if arr.ndim == 1 and arr.size >= 4:
+            arr = arr.reshape(1, -1)
+
+        has_court = court_world is not None and hasattr(court_world, 'project_foot_to_court')
+        width_m = float(getattr(court_world, 'width_m', 6.10)) if has_court else 6.10
+        length_m = float(getattr(court_world, 'length_m', 13.40)) if has_court else 13.40
+
+        candidates: List[Dict[str, Any]] = []
+        for box in arr:
+            bw = max(0.0, float(box[2] - box[0]))
+            bh = max(0.0, float(box[3] - box[1]))
+            area = bw * bh
+            if area < 400.0:
+                continue
+            cand: Dict[str, Any] = {'bbox': box[:4].copy(), 'area': area, 'xm': None, 'ym': None, 'on_court_score': 0.0}
+            if has_court:
+                fx = 0.5 * (float(box[0]) + float(box[2]))
+                fy = float(box[3])
+                try:
+                    xm, ym = court_world.project_foot_to_court(fx, fy, clamp=False)
+                    if not (math.isfinite(xm) and math.isfinite(ym)):
+                        continue
+                    # Reject off-court umpires, line judges, service judges, spectators
+                    if xm < -0.75 or xm > width_m + 0.75 or ym < -1.10 or ym > length_m + 1.10:
+                        continue
+                    dx_out = max(0.0, -xm, xm - width_m)
+                    dy_out = max(0.0, -ym, ym - length_m)
+                    interior_bonus = 1.0 if (dx_out == 0.0 and dy_out == 0.0) else max(0.1, 1.0 - (dx_out + dy_out))
+                    cand['xm'] = float(xm)
+                    cand['ym'] = float(ym)
+                    cand['on_court_score'] = interior_bonus
+                except Exception:
+                    continue
+            candidates.append(cand)
+
+        if not candidates:
+            self.tracks = [t for t in self.tracks if (int(frame_idx) - t['last_frame']) <= self.max_age_frames]
+            return []
+
+        if has_court and length_m >= 10.0 and self.max_players == 2:
+            half_len = length_m * 0.5
+            near_cands = [c for c in candidates if c['ym'] is not None and c['ym'] >= half_len - 0.35]
+            far_cands = [c for c in candidates if c['ym'] is not None and c['ym'] < half_len + 0.35]
+            selected: List[Dict[str, Any]] = []
+            used_boxes = set()
+            if near_cands:
+                best_n = max(near_cands, key=lambda c: (c['on_court_score'], c['area']))
+                selected.append(best_n)
+                used_boxes.add(id(best_n))
+            if far_cands:
+                far_pool = [c for c in far_cands if id(c) not in used_boxes]
+                if far_pool:
+                    best_f = max(far_pool, key=lambda c: (c['on_court_score'], c['area']))
+                    selected.append(best_f)
+        else:
+            selected = sorted(candidates, key=lambda c: c['area'], reverse=True)[: self.max_players]
 
         # Match detections to existing tracks greedily by IoU / centroid proximity
         matched_tracks = set()
-        assignments: Dict[int, Dict[str, Any]] = {}
-        for i, box in enumerate(arr):
+        assignments: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        for cand in selected:
+            box = cand['bbox']
             cx, cy = 0.5 * float(box[0] + box[2]), 0.5 * float(box[1] + box[3])
             best_t = None
             best_score = 0.0
@@ -319,25 +376,41 @@ class MultiPlayerTracker:
                 best_t['bbox'] = box.copy()
                 best_t['last_frame'] = int(frame_idx)
                 matched_tracks.add(best_t['id'])
-                assignments[i] = best_t
+                assignments.append((best_t, cand))
             else:
                 new_tr = {'id': self._next_id, 'bbox': box.copy(), 'last_frame': int(frame_idx)}
                 self._next_id += 1
                 self.tracks.append(new_tr)
                 matched_tracks.add(new_tr['id'])
-                assignments[i] = new_tr
+                assignments.append((new_tr, cand))
 
         self.tracks = [t for t in self.tracks if (int(frame_idx) - t['last_frame']) <= self.max_age_frames]
 
-        # Assign 'near' to lower-Y (larger foot Y / closer to camera) player, 'far' to the other
-        ordered = sorted(
-            assignments.values(),
-            key=lambda tr: float(tr['bbox'][3]) * 1000.0 + float((tr['bbox'][2] - tr['bbox'][0]) * (tr['bbox'][3] - tr['bbox'][1])) * 0.001,
-            reverse=True,
-        )
+        # Assign 'near' vs 'far' using calibrated court Y (fallback to larger foot Y)
+        if has_court and all(c['ym'] is not None for _, c in assignments):
+            half_len = length_m * 0.5
+            ordered = sorted(assignments, key=lambda pair: pair[1]['ym'], reverse=True)
+            role_assign = []
+            for idx, (tr, cand) in enumerate(ordered[: self.max_players]):
+                if len(ordered) == 1:
+                    role = 'near' if cand['ym'] >= half_len else 'far'
+                else:
+                    role = 'near' if idx == 0 else 'far'
+                role_assign.append((tr, cand, role))
+        else:
+            ordered = sorted(
+                assignments,
+                key=lambda pair: float(pair[0]['bbox'][3]) * 1000.0
+                + float((pair[0]['bbox'][2] - pair[0]['bbox'][0]) * (pair[0]['bbox'][3] - pair[0]['bbox'][1])) * 0.001,
+                reverse=True,
+            )
+            role_assign = [
+                (tr, cand, 'near' if idx == 0 else 'far')
+                for idx, (tr, cand) in enumerate(ordered[: self.max_players])
+            ]
+
         players_out: List[Dict[str, Any]] = []
-        for idx, tr in enumerate(ordered[: self.max_players]):
-            role = 'near' if idx == 0 else 'far'
+        for tr, cand, role in role_assign:
             tr['role'] = role
             box = tr['bbox']
             entry: Dict[str, Any] = {
@@ -345,16 +418,9 @@ class MultiPlayerTracker:
                 'role': role,
                 'bbox': [round(float(v), 1) for v in box[:4]],
             }
-            if court_world is not None and hasattr(court_world, 'project_foot_to_court'):
-                fx = 0.5 * (float(box[0]) + float(box[2]))
-                fy = float(box[3])
-                try:
-                    xm, ym = court_world.project_foot_to_court(fx, fy)
-                    if math.isfinite(xm) and math.isfinite(ym):
-                        entry['x_m'] = round(float(xm), 2)
-                        entry['y_m'] = round(float(ym), 2)
-                except Exception:
-                    pass
+            if has_court and cand['xm'] is not None and cand['ym'] is not None:
+                entry['x_m'] = round(float(np.clip(cand['xm'], -0.5, width_m + 0.5)), 2)
+                entry['y_m'] = round(float(np.clip(cand['ym'], -0.5, length_m + 0.5)), 2)
             players_out.append(entry)
         return players_out
 
@@ -439,7 +505,7 @@ class BadmintonVideoTracker:
         # InstantHMR v1.1 3D pose & optional 3D court world
         self.use_instanthmr = bool(use_instanthmr)
         self.hmr_estimator = InstantHMREstimator() if self.use_instanthmr else None
-        self.detector_stride = 30
+        self.detector_stride = 12 if target_shot_type == 'game_analysis' else 30
         self.pose_stride: int = 1
         self._ml_frame_counter: int = 0
         self._pose_run_counter: int = 0

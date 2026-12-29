@@ -1026,6 +1026,7 @@
                                     <line x1="152.5" y1="434" x2="152.5" y2="670" stroke="#ffffff" stroke-width="2"/>
                                     <!-- Player & Shuttle Markers -->
                                     <g id="courtMarkers"></g>
+                                    <g id="rallyShotArrow"></g>
                                 </svg>
                                 {% if analysis.analysis_summary.court_world_3d.zone_distribution %}
                                 <div class="mt-2 d-flex flex-wrap justify-content-center gap-1">
@@ -1104,18 +1105,22 @@
                                 <div class="d-flex flex-wrap gap-2" id="rallyStrokeTimeline">
                                     {% for st in analysis.analysis_summary.rally_analysis.strokes %}
                                     <button type="button"
-                                            class="btn btn-sm rally-stroke-btn {% if st.stroke_type == 'smash' %}btn-outline-danger{% elif st.stroke_type == 'clear' %}btn-outline-info{% elif st.stroke_type == 'drop' %}btn-outline-success{% else %}btn-outline-warning{% endif %}"
-                                            data-timestamp="{{ st.timestamp }}">
-                                        #{{ st.stroke_index }} {{ st.stroke_type|title }} · {{ st.timestamp|floatformat:2 }}s
+                                            class="btn btn-sm rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'net_kill' %}btn-outline-danger{% elif st.stroke_type == 'clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}btn-outline-info{% elif st.stroke_type == 'drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'block' %}btn-outline-success{% else %}btn-outline-warning{% endif %}"
+                                            data-timestamp="{{ st.timestamp }}"
+                                            data-stroke-index="{{ st.stroke_index }}">
+                                        #{{ st.stroke_index }} {{ st.stroke_label|default:st.stroke_type|title }} · {{ st.timestamp|floatformat:2 }}s
                                         {% if st.player_role != 'unknown' %}<span class="ms-1 opacity-75">({{ st.player_role|title }})</span>{% endif %}
+                                        {% if st.target_depth_m is not None %}<span class="ms-1 opacity-75">· {{ st.target_depth_m|floatformat:1 }}m {{ st.target_depth_band|title }}</span>{% endif %}
+                                        {% if st.direction %}<span class="ms-1 opacity-75">· {{ st.direction|title }}</span>{% endif %}
                                     </button>
                                     {% empty %}
                                     <span class="small text-secondary">No multi-stroke reversals detected in this clip.</span>
                                     {% endfor %}
                                 </div>
                                 <div class="small text-secondary mt-2">
-                                    Map legend: <span style="color:#38bdf8;">●</span> Near player · <span style="color:#f59e0b;">●</span> Far player ·
-                                    <span style="color:#ef4444;">●</span> Smash landing · <span style="color:#60a5fa;">●</span> Clear · <span style="color:#22c55e;">●</span> Drop
+                                    Map legend: <span style="color:#38bdf8;">●</span> Near · <span style="color:#f59e0b;">●</span> Far ·
+                                    <span style="color:#ef4444;">●</span> Smash / Net Kill · <span style="color:#60a5fa;">●</span> Clear / Lift / Lob ·
+                                    <span style="color:#22c55e;">●</span> Drop / Net / Block · <span style="color:#facc15;">●</span> Drive / Push / Serve
                                 </div>
                             </div>
                             {{ analysis.analysis_summary.rally_analysis|json_script:"rally-analysis-json" }}
@@ -2000,7 +2005,13 @@
                 });
             });
 
-            const landingColors = { smash: '#ef4444', clear: '#60a5fa', drop: '#22c55e', drive: '#facc15', lift: '#a78bfa', net: '#fb923c' };
+            const landingColors = {
+                smash: '#ef4444', net_kill: '#dc2626',
+                clear: '#60a5fa', lift: '#a78bfa', defensive_lift: '#818cf8', lob: '#38bdf8',
+                drop: '#22c55e', net_shot: '#10b981', block: '#4ade80',
+                drive: '#facc15', push: '#fbbf24', serve: '#fb923c',
+                net: '#fb923c'
+            };
             const landings = rallyData.landing_points || [];
             landings.forEach(lp => {
                 if (!lp || typeof lp.x_m !== 'number' || typeof lp.y_m !== 'number') return;
@@ -2023,18 +2034,76 @@
             });
         }
 
+        function drawRallyShotArrow(strokeObj) {
+            const arrowGroup = document.getElementById('rallyShotArrow');
+            if (!arrowGroup) return;
+            arrowGroup.innerHTML = '';
+            if (!strokeObj || !strokeObj.origin_point || !strokeObj.landing_point) return;
+            const ox = strokeObj.origin_point.x_m, oy = strokeObj.origin_point.y_m;
+            const lx = strokeObj.landing_point.x_m, ly = strokeObj.landing_point.y_m;
+            if ([ox, oy, lx, ly].some(v => typeof v !== 'number')) return;
+
+            const svgNs = "http://www.w3.org/2000/svg";
+            const toSvgX = (xm) => Math.max(4, Math.min(301, (xm / 6.10) * 305));
+            const toSvgY = (ym) => Math.max(4, Math.min(666, (ym / 13.40) * 670));
+            const x1 = toSvgX(ox), y1 = toSvgY(oy), x2 = toSvgX(lx), y2 = toSvgY(ly);
+
+            const line = document.createElementNS(svgNs, 'line');
+            line.setAttribute('x1', x1.toFixed(1));
+            line.setAttribute('y1', y1.toFixed(1));
+            line.setAttribute('x2', x2.toFixed(1));
+            line.setAttribute('y2', y2.toFixed(1));
+            line.setAttribute('stroke', '#ffffff');
+            line.setAttribute('stroke-width', '3');
+            line.setAttribute('stroke-dasharray', '6,4');
+            line.setAttribute('stroke-linecap', 'round');
+            arrowGroup.appendChild(line);
+
+            const oDot = document.createElementNS(svgNs, 'circle');
+            oDot.setAttribute('cx', x1.toFixed(1));
+            oDot.setAttribute('cy', y1.toFixed(1));
+            oDot.setAttribute('r', '7');
+            oDot.setAttribute('fill', '#0f172a');
+            oDot.setAttribute('stroke', '#ffffff');
+            oDot.setAttribute('stroke-width', '2.5');
+            arrowGroup.appendChild(oDot);
+
+            const tDot = document.createElementNS(svgNs, 'circle');
+            tDot.setAttribute('cx', x2.toFixed(1));
+            tDot.setAttribute('cy', y2.toFixed(1));
+            tDot.setAttribute('r', '8');
+            tDot.setAttribute('fill', '#facc15');
+            tDot.setAttribute('stroke', '#0f172a');
+            tDot.setAttribute('stroke-width', '2');
+            arrowGroup.appendChild(tDot);
+        }
+
+        let rallyParsedData = null;
         const rallyJsonEl = document.getElementById('rally-analysis-json');
         if (rallyJsonEl) {
             try {
-                const rallyParsed = JSON.parse(rallyJsonEl.textContent);
-                if (rallyParsed) renderRallyOverlay(rallyParsed);
+                rallyParsedData = JSON.parse(rallyJsonEl.textContent);
+                if (rallyParsedData) renderRallyOverlay(rallyParsedData);
             } catch (err) {
                 console.warn('Invalid rally analysis JSON');
             }
         }
 
         document.querySelectorAll('.rally-stroke-btn').forEach(btn => {
+            const idx = parseInt(btn.getAttribute('data-stroke-index'), 10);
+            const getStroke = () => (rallyParsedData && Array.isArray(rallyParsedData.strokes))
+                ? rallyParsedData.strokes.find(s => s.stroke_index === idx)
+                : null;
+            btn.addEventListener('mouseenter', function() {
+                const s = getStroke();
+                if (s) drawRallyShotArrow(s);
+            });
+            btn.addEventListener('mouseleave', function() {
+                drawRallyShotArrow(null);
+            });
             btn.addEventListener('click', function() {
+                const s = getStroke();
+                if (s) drawRallyShotArrow(s);
                 const ts = parseFloat(btn.getAttribute('data-timestamp'));
                 const vid = document.getElementById('analyzedVideo');
                 if (vid && !Number.isNaN(ts)) {

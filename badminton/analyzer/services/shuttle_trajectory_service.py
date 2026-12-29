@@ -366,15 +366,99 @@ def compute_launch_metrics(
     }
 
 
+STROKE_TYPE_LABELS: Dict[str, str] = {
+    "serve": "Serve",
+    "smash": "Smash",
+    "drop": "Drop Shot",
+    "clear": "Clear",
+    "net_shot": "Net Shot",
+    "net_kill": "Net Kill",
+    "lift": "Lift",
+    "push": "Push",
+    "drive": "Drive",
+    "block": "Defensive Block",
+    "defensive_lift": "Defensive Lift",
+    "lob": "Recovery Lob",
+}
+
+
 def classify_rally_stroke(
     attack_angle_deg: float,
     post_speed_px_s: float,
     shuttle_speed_kmh: Optional[float] = None,
+    *,
+    origin_depth_m: Optional[float] = None,
+    target_depth_m: Optional[float] = None,
+    flight_time_s: Optional[float] = None,
+    arc_height_px: Optional[float] = None,
+    stroke_index: Optional[int] = None,
+    prev_stroke_type: Optional[str] = None,
 ) -> str:
-    """Classify a segmented rally stroke from launch angle and speed."""
+    """
+    Classify a segmented rally stroke into 12 badminton shot types.
+    When court depth & flight-time context are supplied (calibrated broadcast/match
+    view), classification uses origin/target depth from the net, flight time, and
+    trajectory arc height so rear-broadcast perspective does not bias near vs far shots.
+    Falls back to angle+speed rules when uncalibrated.
+    """
     ang = float(attack_angle_deg)
     spd = float(post_speed_px_s)
     kmh = float(shuttle_speed_kmh) if isinstance(shuttle_speed_kmh, (int, float)) else None
+
+    if origin_depth_m is not None and target_depth_m is not None:
+        o_d = float(origin_depth_m)
+        t_d = float(target_depth_m)
+        ft = float(flight_time_s) if isinstance(flight_time_s, (int, float)) else None
+        arc = float(arc_height_px) if isinstance(arc_height_px, (int, float)) else None
+
+        # Opening serve
+        if stroke_index == 1 and 1.4 <= o_d <= 5.2 and 1.5 <= t_d <= 6.7 and (ft is None or ft >= 0.45):
+            return "serve"
+
+        # Defensive returns immediately after opponent's smash
+        if prev_stroke_type == "smash":
+            if t_d <= 2.8:
+                return "block"
+            if t_d >= 4.0 and ((ft is not None and ft >= 0.72) or (arc is not None and arc >= 45.0)):
+                return "defensive_lift"
+
+        # Front-court shots (<= 2.5m from net)
+        if o_d <= 2.5:
+            if t_d <= 4.2 and ((ft is not None and ft <= 0.46) or (kmh is not None and kmh >= 120.0) or spd >= 650.0):
+                return "net_kill"
+            if t_d <= 2.6:
+                return "net_shot"
+            if t_d >= 4.0 and ((ft is not None and ft >= 0.72) or (arc is not None and arc >= 40.0)):
+                return "lift"
+            return "push"
+
+        # Rear-court shots (>= 4.2m from net)
+        if o_d >= 4.2:
+            if t_d >= 4.2 and ((ft is not None and ft >= 0.78) or (arc is not None and arc >= 50.0)):
+                return "clear"
+            if t_d <= 2.8:
+                return "drop"
+            if (ft is not None and ft <= 0.62) or (kmh is not None and kmh >= 135.0) or spd >= 600.0:
+                return "smash"
+            return "clear" if t_d >= 4.0 else "drop"
+
+        # Mid-court shots (2.5m - 4.2m from net)
+        if (
+            (ft is not None and ft <= 0.56)
+            and t_d >= 2.2
+            and (arc is None or arc < 50.0)
+            and ((kmh is not None and kmh >= 130.0) or spd >= 580.0)
+        ):
+            return "smash"
+        if t_d <= 2.5:
+            return "drop"
+        if t_d >= 4.2 and ((ft is not None and ft >= 0.78) or (arc is not None and arc >= 50.0)):
+            return "lob"
+        if (ft is not None and ft <= 0.60) or spd >= 460.0:
+            return "drive"
+        return "push"
+
+    # Uncalibrated fallback (angle + speed)
     if ang >= 14.0 and ((kmh is not None and kmh >= 135.0) or spd >= 550.0):
         return "smash"
     if ang >= 4.0:
@@ -388,36 +472,122 @@ def classify_rally_stroke(
     return "net"
 
 
+def _depth_band(depth_from_net_m: float) -> str:
+    if depth_from_net_m <= 2.5:
+        return "front"
+    if depth_from_net_m <= 4.3:
+        return "mid"
+    return "deep"
+
+
+def _lookup_player_court_pos(
+    frame_idx: int,
+    role: str,
+    player_tracks: Optional[Sequence[Dict[str, Any]]],
+    court_world: Any = None,
+    max_frame_gap: int = 35,
+) -> Optional[Tuple[float, float]]:
+    """Return floor-plane (x_m, y_m) for the requested player role nearest to `frame_idx`."""
+    if not player_tracks or role not in ("near", "far"):
+        return None
+    best_pos: Optional[Tuple[float, float]] = None
+    best_gap = max_frame_gap + 1
+    for rec in player_tracks:
+        gap = abs(int(rec.get("frame_idx", -999999)) - int(frame_idx))
+        if gap > max_frame_gap or gap >= best_gap:
+            continue
+        for p in rec.get("players") or []:
+            if p.get("role") != role:
+                continue
+            if isinstance(p.get("x_m"), (int, float)) and isinstance(p.get("y_m"), (int, float)):
+                best_pos = (round(float(p["x_m"]), 2), round(float(p["y_m"]), 2))
+                best_gap = gap
+            elif court_world is not None and hasattr(court_world, "project_foot_to_court"):
+                box = p.get("bbox")
+                if box and len(box) >= 4:
+                    try:
+                        xm, ym = court_world.project_foot_to_court(
+                            0.5 * (float(box[0]) + float(box[2])),
+                            float(box[3]),
+                        )
+                        if math.isfinite(xm) and math.isfinite(ym):
+                            best_pos = (round(float(xm), 2), round(float(ym), 2))
+                            best_gap = gap
+                    except Exception:
+                        continue
+    return best_pos
+
+
 def _match_player_role_for_stroke(
     sx: float,
     sy: float,
     frame_idx: int,
     player_tracks: Optional[Sequence[Dict[str, Any]]],
     max_frame_gap: int = 35,
+    prev_role: Optional[str] = None,
 ) -> str:
-    """Match a stroke impact coordinate to the closest tracked 'near'/'far' player box."""
+    """
+    Match a stroke impact coordinate to the closest tracked 'near'/'far' player,
+    measuring distance to the upper body/overhead reach envelope instead of box center.
+    """
     if not player_tracks:
         return "unknown"
-    best_role = "unknown"
-    best_score = float("inf")
+    best_by_role: Dict[str, float] = {}
     for rec in player_tracks:
         rf = int(rec.get("frame_idx", -999999))
         f_gap = abs(rf - int(frame_idx))
         if f_gap > max_frame_gap:
             continue
-        players = rec.get("players") or []
-        for p in players:
+        for p in rec.get("players") or []:
             box = p.get("bbox")
             role = p.get("role") or "unknown"
             if not box or len(box) < 4 or role not in ("near", "far"):
                 continue
-            cx = 0.5 * (float(box[0]) + float(box[2]))
-            cy = 0.5 * (float(box[1]) + float(box[3]))
-            dist = math.hypot(float(sx) - cx, float(sy) - cy) + f_gap * 2.0
-            if dist < best_score:
-                best_score = dist
-                best_role = role
-    return best_role
+            x1, y1, x2, y2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+            bh = max(20.0, y2 - y1)
+            cx = 0.5 * (x1 + x2)
+            # Overhead reach spans above head (y1 - 0.30*bh) down to feet (y2)
+            clamped_y = min(y2, max(y1 - 0.30 * bh, float(sy)))
+            dist = math.hypot(float(sx) - cx, float(sy) - clamped_y) + f_gap * 2.0
+            if role not in best_by_role or dist < best_by_role[role]:
+                best_by_role[role] = dist
+
+    if not best_by_role:
+        return "unknown"
+    if len(best_by_role) == 1:
+        return next(iter(best_by_role.keys()))
+
+    d_near = best_by_role["near"]
+    d_far = best_by_role["far"]
+    # On ambiguous mid-court contacts, prefer alternating striker role
+    if prev_role in ("near", "far") and abs(d_near - d_far) < 75.0:
+        return "far" if prev_role == "near" else "near"
+    return "near" if d_near <= d_far else "far"
+
+
+def _compute_arc_height_px(
+    smoothed_traj: Sequence[Dict[str, Any]],
+    t_start: float,
+    t_end: float,
+) -> float:
+    """Measure peak upward deviation (pixels) above the straight chord between two contacts."""
+    seg = [p for p in smoothed_traj if t_start <= float(p["timestamp"]) <= t_end]
+    if len(seg) < 3:
+        return 0.0
+    t0, y0 = float(seg[0]["timestamp"]), float(seg[0]["y"])
+    t1, y1 = float(seg[-1]["timestamp"]), float(seg[-1]["y"])
+    dt = t1 - t0
+    if dt <= 1e-3:
+        return 0.0
+    max_rise = 0.0
+    for p in seg[1:-1]:
+        frac = (float(p["timestamp"]) - t0) / dt
+        chord_y = y0 + frac * (y1 - y0)
+        # Image Y points down -> smaller Y means higher above chord
+        rise = chord_y - float(p["y"])
+        if rise > max_rise:
+            max_rise = rise
+    return round(float(max_rise), 1)
 
 
 def detect_rally_strokes(
@@ -430,7 +600,8 @@ def detect_rally_strokes(
     """
     Segment a multi-stroke rally from a smoothed shuttlecock trajectory.
     Finds velocity-reversal / acceleration peaks, deduplicates within min_gap_sec,
-    classifies each stroke, matches near/far player role, and estimates landing points.
+    matches near/far player roles, computes parallax-free origin & receiver-floor
+    landing depths, and classifies each stroke into 12 badminton shot types.
     """
     empty: Dict[str, Any] = {
         "stroke_count": 0,
@@ -502,13 +673,93 @@ def detect_rally_strokes(
             kept.append(c)
     kept.sort(key=lambda c: (c["timestamp"], c["frame_idx"]))
 
+    max_gap = max(12, int(round(0.9 * eff_fps)))
+    half_len = float(getattr(court_world, "length_m", 13.40)) * 0.5 if court_world is not None else 6.70
+
+    # Pre-assign player roles chronologically with tie-breaking alternation
+    roles: List[str] = []
+    prev_r: Optional[str] = None
+    for item in kept:
+        r = _match_player_role_for_stroke(
+            item["x"],
+            item["y"],
+            item["frame_idx"],
+            player_tracks,
+            max_frame_gap=max_gap,
+            prev_role=prev_r,
+        )
+        roles.append(r)
+        if r in ("near", "far"):
+            prev_r = r
+
     strokes: List[Dict[str, Any]] = []
     type_counts: Dict[str, int] = {}
     landing_points: List[Dict[str, Any]] = []
+    prev_stroke_type: Optional[str] = None
 
     for i, item in enumerate(kept, start=1):
+        role = roles[i - 1]
+        next_item = kept[i] if i < len(kept) else None
+        next_role = roles[i] if i < len(kept) else None
+
+        flight_time_s: Optional[float] = None
+        arc_height_px: Optional[float] = None
+        if next_item is not None:
+            flight_time_s = round(max(0.05, float(next_item["timestamp"]) - float(item["timestamp"])), 2)
+            arc_height_px = _compute_arc_height_px(smoothed_traj, float(item["timestamp"]), float(next_item["timestamp"]))
+
+        def _proj_air(px: float, py: float, z_m: float = 1.6) -> Optional[Tuple[float, float]]:
+            if court_world is None:
+                return None
+            try:
+                if hasattr(court_world, "project_pixel_at_height"):
+                    xm, ym = court_world.project_pixel_at_height(px, py, z_m=z_m)
+                elif hasattr(court_world, "project_foot_to_court"):
+                    xm, ym = court_world.project_foot_to_court(px, py)
+                else:
+                    return None
+                if math.isfinite(xm) and math.isfinite(ym):
+                    return (round(float(xm), 2), round(float(ym), 2))
+            except Exception:
+                return None
+            return None
+
+        # Striker origin on floor plane (prefer striker's foot anchor, fallback to 3D ray at z=1.6m)
+        origin_xy = _lookup_player_court_pos(item["frame_idx"], role, player_tracks, court_world, max_gap)
+        if origin_xy is None:
+            origin_xy = _proj_air(item["x"], item["y"], z_m=1.6)
+        origin_pt = {"x_m": origin_xy[0], "y_m": origin_xy[1]} if origin_xy is not None else None
+
+        # Target / landing coordinate on floor plane:
+        # Prefer the RECEIVING player's foot position at next contact (zero aerial parallax!)
+        landing_xy: Optional[Tuple[float, float]] = None
+        if next_item is not None:
+            opp_role = "far" if role == "near" else ("near" if role == "far" else None)
+            if opp_role:
+                landing_xy = _lookup_player_court_pos(next_item["frame_idx"], opp_role, player_tracks, court_world, max_gap)
+            if landing_xy is None and next_role in ("near", "far"):
+                landing_xy = _lookup_player_court_pos(next_item["frame_idx"], next_role, player_tracks, court_world, max_gap)
+            if landing_xy is None:
+                landing_xy = _proj_air(next_item["x"], next_item["y"], z_m=1.6)
+        else:
+            last_pt = smoothed_traj[-1]
+            landing_xy = _proj_air(float(last_pt["x"]), float(last_pt["y"]), z_m=0.0)
+        landing_pt = {"x_m": landing_xy[0], "y_m": landing_xy[1]} if landing_xy is not None else None
+
+        origin_depth_m = round(abs(origin_xy[1] - half_len), 2) if origin_xy is not None else None
+        target_depth_m = round(abs(landing_xy[1] - half_len), 2) if landing_xy is not None else None
+        target_depth_band = _depth_band(target_depth_m) if target_depth_m is not None else None
+        direction: Optional[str] = None
+        if origin_xy is not None and landing_xy is not None:
+            direction = "cross" if abs(landing_xy[0] - origin_xy[0]) >= 2.1 else "straight"
+
         kmh: Optional[float] = None
-        if court_world is not None and hasattr(court_world, "estimate_pixels_per_meter"):
+        if origin_xy is not None and landing_xy is not None and flight_time_s is not None and flight_time_s >= 0.18:
+            dist_m = math.hypot(landing_xy[0] - origin_xy[0], landing_xy[1] - origin_xy[1])
+            raw_kmh = (dist_m / flight_time_s) * 3.6
+            if 25.0 <= raw_kmh <= 420.0:
+                kmh = round(raw_kmh, 1)
+        if kmh is None and court_world is not None and hasattr(court_world, "estimate_pixels_per_meter"):
             try:
                 ppm = court_world.estimate_pixels_per_meter(item["x"], item["y"])
                 if isinstance(ppm, (int, float)) and math.isfinite(ppm) and ppm > 10.0:
@@ -518,35 +769,37 @@ def detect_rally_strokes(
             except Exception:
                 kmh = None
 
-        s_type = classify_rally_stroke(item["attack_angle_deg"], item["post_speed_px_s"], kmh)
-        type_counts[s_type] = type_counts.get(s_type, 0) + 1
-        role = _match_player_role_for_stroke(
-            item["x"],
-            item["y"],
-            item["frame_idx"],
-            player_tracks,
-            max_frame_gap=max(12, int(round(0.9 * eff_fps))),
+        s_type = classify_rally_stroke(
+            item["attack_angle_deg"],
+            item["post_speed_px_s"],
+            kmh,
+            origin_depth_m=origin_depth_m,
+            target_depth_m=target_depth_m,
+            flight_time_s=flight_time_s,
+            arc_height_px=arc_height_px,
+            stroke_index=i,
+            prev_stroke_type=prev_stroke_type,
         )
+        s_label = STROKE_TYPE_LABELS.get(s_type, s_type.replace("_", " ").title())
+        type_counts[s_type] = type_counts.get(s_type, 0) + 1
+        prev_stroke_type = s_type
 
-        landing_pt: Optional[Dict[str, float]] = None
-        if court_world is not None and hasattr(court_world, "project_foot_to_court"):
-            if i < len(kept):
-                lx, ly = kept[i]["x"], kept[i]["y"]
-            else:
-                lx, ly = float(smoothed_traj[-1]["x"]), float(smoothed_traj[-1]["y"])
-            try:
-                xm, ym = court_world.project_foot_to_court(lx, ly)
-                if math.isfinite(xm) and math.isfinite(ym):
-                    landing_pt = {"x_m": round(float(xm), 2), "y_m": round(float(ym), 2)}
-                    landing_points.append({
-                        "stroke_index": i,
-                        "stroke_type": s_type,
-                        "player_role": role,
-                        "x_m": landing_pt["x_m"],
-                        "y_m": landing_pt["y_m"],
-                    })
-            except Exception:
-                landing_pt = None
+        if landing_pt is not None:
+            lp_entry: Dict[str, Any] = {
+                "stroke_index": i,
+                "stroke_type": s_type,
+                "stroke_label": s_label,
+                "player_role": role,
+                "x_m": landing_pt["x_m"],
+                "y_m": landing_pt["y_m"],
+                "target_depth_m": target_depth_m,
+                "target_depth_band": target_depth_band,
+                "direction": direction,
+            }
+            if origin_pt is not None:
+                lp_entry["origin_x_m"] = origin_pt["x_m"]
+                lp_entry["origin_y_m"] = origin_pt["y_m"]
+            landing_points.append(lp_entry)
 
         strokes.append({
             "stroke_index": i,
@@ -559,8 +812,16 @@ def detect_rally_strokes(
             "attack_angle_deg": item["attack_angle_deg"],
             "shuttle_speed_kmh": kmh,
             "stroke_type": s_type,
+            "stroke_label": s_label,
             "player_role": role,
+            "origin_point": origin_pt,
             "landing_point": landing_pt,
+            "origin_depth_m": origin_depth_m,
+            "target_depth_m": target_depth_m,
+            "target_depth_band": target_depth_band,
+            "direction": direction,
+            "flight_time_s": flight_time_s,
+            "arc_height_px": arc_height_px,
         })
 
     rally_dur = round(

@@ -2,7 +2,7 @@
 
 A Django web application for 3D badminton biomechanics, shuttlecock trajectory tracking, optional BWF court calibration, and local multimodal AI coaching.
 
-> Full version history (`v0.1.0` → `v2.9.0`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
+> Full version history (`v0.1.0` → `v2.10.0`), Git commit references, and before-vs-after accuracy/runtime/storage benchmarks are maintained in **[CHANGELOG.md](CHANGELOG.md)**.
 
 ---
 
@@ -17,7 +17,7 @@ A Django web application for 3D badminton biomechanics, shuttlecock trajectory t
   - 6-state 2D Kalman filter, piecewise parabolic RANSAC smoothing, wrist-proximity hit detection, **flight-speed gating (`>= 250 px/s`, `>= 8 px`)**, and **launch speed (km/h) & attack angle (°)** estimation (3D court scale with torso-scale fallback).
 - **Progress Tracking & Side-by-Side Comparison:** `/progress/` offline-safe `<canvas>` trends dashboard (filtered by shot type) and `/compare/?a=<id>&b=<id>` synchronized dual-video comparison with head-to-head metric deltas.
 - **Persistent Jobs & Async AI Coaching:** DB-backed `AnalysisJob` tracking (`0006_analysisjob.py`) surviving reloads/restarts and non-blocking `/analysis-feedback/<id>/` polling so video & metrics render immediately while `Qwen3.5-4B Vision` finishes in the background.
-- **Optional 3D Court World & RallyLens Match Analysis:** `cv2.solvePnP(SOLVEPNP_IPPE)` full or partial net-anchored BWF homography calibration (`6.10 m × 13.40 m`), white-line auto-detection, and conditional top-down court SVG projection for `game_analysis` mode.
+- **Optional 3D Court World & RallyLens Match Analysis:** `cv2.solvePnP(SOLVEPNP_IPPE)` full, partial net-anchored, or adaptive red/green/blue broadcast-mat BWF homography calibration (`6.10 m × 13.40 m`), 3D ray-plane height projection, court-filtered 2-player tracking, 12-shot rally classification (`serve`, `smash`, `drop`, `clear`, `net_shot`, `net_kill`, `lift`, `push`, `drive`, `block`, `defensive_lift`, `lob`), receiver-foot depth estimation, and interactive shot-arrow SVG overlay for `game_analysis` mode.
 - **Local Multimodal AI Coaching (`Qwen3.5-4B Vision`):** Runs via hardened `llama-server` (`127.0.0.1:8080`, `--api-key`) with `mmproj-BF16.gguf`, thinking disabled, deterministic Python pre-diagnosis tags, stitched keyframe triptych images, structured coaching report parsing, and Ollama fallback (`qwen3.5:4b`).
 - **Fast Single-Pass Video Pipeline & Interactive UI:** `cap.grab()` single-pass decode, zero re-encode H.264 `stream_copy_reused`, client-side interpolated `<canvas id="overlayCanvas">` (`requestVideoFrameCallback`, layer toggles), HTTP `206` byte-range frame scrubbing (`-1f / +1f`), and SHA-256 content-addressed upload deduplication.
 - **Security Hardened:** `.env`-backed secrets, `@login_required` + per-user IDOR scoping, CSRF enforcement, CSP/Permissions-Policy/HSTS headers, `RateLimitedLoginView`, video magic-byte validation, `weights_only=True` model loading, FFmpeg `-protocol_whitelist file,pipe`, and SRI-hashed CDN assets.
@@ -37,7 +37,7 @@ A Django web application for 3D badminton biomechanics, shuttlecock trajectory t
 | **Analysis #8 End-to-End Runtime** | `~125s` | **`19.15s` cold / `7.23s` warm** | **`~17.3×` faster** |
 | **Media Storage (`badminton/media/`)** | `308.68 MiB` (`234` files) | **`47.76 MiB` (`43` files)** *(post-cleanup)* | **`-84.5%`** |
 | **Security Deploy Check (`DEBUG=False`)** | `12` vulnerabilities | **`0` warnings** | Hardened |
-| **Automated Verification Suite** | — | **`82 / 82` passed** *(incl. legacy `tests.py`)* | Passing |
+| **Automated Verification Suite** | — | **`86 / 86` passed** *(incl. legacy `tests.py`)* | Passing |
 
 Full per-domain and same-threshold breakdowns are recorded in **[CHANGELOG.md](CHANGELOG.md#200---2026-12-24)**.
 

@@ -69,7 +69,8 @@ LANDMARK_LABELS: Dict[str, str] = {
 def detect_top_angle_court(frame: np.ndarray) -> Dict:
     """
     Heuristic check to determine if the frame shows a top/elevated angle
-    of a badminton court, and attempt to propose 4 outer court corners.
+    of a badminton court mat (green, blue, or red/crimson BWF tour mats),
+    and attempt to propose 4 outer court corners when clearly polygonal.
     """
     if frame is None or frame.size == 0:
         return {'is_top_angle': False, 'corners': None}
@@ -77,22 +78,36 @@ def detect_top_angle_court(frame: np.ndarray) -> Dict:
     h, w = frame.shape[:2]
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
 
-    # Typical badminton court mat colors: green or blue
-    green_mask = cv2.inRange(hsv, np.array([35, 40, 40]), np.array([90, 255, 255]))
-    blue_mask = cv2.inRange(hsv, np.array([90, 40, 40]), np.array([135, 255, 255]))
-    court_mask = cv2.bitwise_or(green_mask, blue_mask)
+    floor_roi = np.zeros((h, w), dtype=np.uint8)
+    floor_roi[int(0.32 * h):, :] = 255
 
-    court_ratio = float(np.count_nonzero(court_mask)) / float(h * w)
-    if court_ratio < 0.22:
-        return {'is_top_angle': False, 'corners': None, 'court_ratio': round(court_ratio, 3)}
+    # Typical BWF/broadcast court mat colors: green, blue, or red/crimson
+    green_mask = cv2.bitwise_and(cv2.inRange(hsv, np.array([35, 45, 45]), np.array([90, 255, 255])), floor_roi)
+    blue_mask = cv2.bitwise_and(cv2.inRange(hsv, np.array([90, 45, 45]), np.array([135, 255, 255])), floor_roi)
+    red1 = cv2.inRange(hsv, np.array([0, 70, 80]), np.array([12, 255, 255]))
+    red2 = cv2.inRange(hsv, np.array([165, 70, 80]), np.array([180, 255, 255]))
+    red_mask = cv2.bitwise_and(cv2.bitwise_or(red1, red2), floor_roi)
 
-    # Find largest contour approximating a quadrilateral
+    best_color = None
+    best_mask = None
+    best_ratio = 0.0
+    for color_name, m in (('green', green_mask), ('blue', blue_mask), ('red', red_mask)):
+        ratio = float(np.count_nonzero(m)) / float(h * w)
+        if ratio > best_ratio:
+            best_ratio = ratio
+            best_color = color_name
+            best_mask = m
+
+    if best_mask is None or best_ratio < 0.22:
+        return {'is_top_angle': False, 'corners': None, 'court_ratio': round(best_ratio, 3)}
+
+    # Find largest contour approximating a quadrilateral (used only as fallback if white lines fail)
     kernel = np.ones((5, 5), np.uint8)
-    cleaned = cv2.morphologyEx(court_mask, cv2.MORPH_CLOSE, kernel)
+    cleaned = cv2.morphologyEx(best_mask, cv2.MORPH_CLOSE, kernel)
     contours, _ = cv2.findContours(cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
     if not contours:
-        return {'is_top_angle': True, 'corners': None, 'court_ratio': round(court_ratio, 3)}
+        return {'is_top_angle': True, 'corners': None, 'court_ratio': round(best_ratio, 3), 'mat_color': best_color}
 
     largest = max(contours, key=cv2.contourArea)
     peri = cv2.arcLength(largest, True)
@@ -108,7 +123,8 @@ def detect_top_angle_court(frame: np.ndarray) -> Dict:
     return {
         'is_top_angle': True,
         'corners': corners,
-        'court_ratio': round(court_ratio, 3),
+        'court_ratio': round(best_ratio, 3),
+        'mat_color': best_color,
     }
 
 
@@ -331,17 +347,188 @@ def _fit_family_boundary_lines(
     return _fit_line_from_segments(low_band), _fit_line_from_segments(high_band)
 
 
+def _detect_broadcast_mat_court_lines(frame: np.ndarray) -> Optional[Dict]:
+    """
+    Detect exact inner doubles white boundary lines on saturated broadcast court
+    mats (green, blue, red/crimson, etc.) using an adaptive circular-hue mat mask.
+    Ignores solid broadcast overlays (e.g. Play of the Day banners), A-boards, and
+    outer colored mat aprons.
+    """
+    h, w = frame.shape[:2]
+    if h < 120 or w < 160:
+        return None
+
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    center_patch = hsv[int(0.55 * h):int(0.85 * h), int(0.35 * w):int(0.65 * w)]
+    if center_patch.size == 0:
+        return None
+    sat_mask = center_patch[:, :, 1] > 70
+    if float(np.count_nonzero(sat_mask)) / float(sat_mask.size) < 0.35:
+        return None
+
+    med_h = float(np.median(center_patch[:, :, 0][sat_mask]))
+    med_s = float(np.median(center_patch[:, :, 1][sat_mask]))
+    med_v = float(np.median(center_patch[:, :, 2][sat_mask]))
+    # Restrict to actual saturated BWF/broadcast court mat hues (green, blue, red/crimson);
+    # leaves warm tan/orange wood gym floors (H~15-32) to the wood-floor path.
+    is_mat_hue = (med_h <= 12.0) or (med_h >= 165.0) or (35.0 <= med_h <= 135.0)
+    if not is_mat_hue or med_s < 85.0:
+        return None
+
+    h_int = hsv[:, :, 0].astype(np.int16)
+    h_diff = np.minimum(np.abs(h_int - int(med_h)), 180 - np.abs(h_int - int(med_h)))
+    mat_px = (
+        (h_diff <= 14)
+        & (hsv[:, :, 1] >= max(50, int(med_s * 0.45)))
+        & (hsv[:, :, 2] >= max(60, int(med_v * 0.45)))
+    ).astype(np.uint8) * 255
+
+    white = cv2.inRange(hsv, np.array([0, 0, 190]), np.array([180, 75, 255]))
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    local_bg = cv2.GaussianBlur(gray, (21, 21), 0)
+    thin = ((gray.astype(np.int16) - local_bg.astype(np.int16)) > 20).astype(np.uint8) * 255
+    thick = cv2.morphologyEx(white, cv2.MORPH_OPEN, np.ones((15, 15), np.uint8))
+
+    line_mask = cv2.bitwise_and(
+        cv2.bitwise_and(white, thin),
+        cv2.bitwise_not(cv2.dilate(thick, np.ones((9, 9), np.uint8))),
+    )
+    line_mask = cv2.bitwise_and(line_mask, cv2.dilate(mat_px, np.ones((21, 21), np.uint8)))
+    line_mask[: int(0.40 * h), :] = 0
+
+    min_len = max(70, int(0.05 * w))
+    raw_lines = cv2.HoughLinesP(line_mask, 1, np.pi / 180.0, 50, minLineLength=min_len, maxLineGap=35)
+    if raw_lines is None or np.size(raw_lines) < 16:
+        return None
+    lines_arr = np.asarray(raw_lines, dtype=np.float64).reshape(-1, 4)
+
+    def _x_at_y(seg: Tuple[float, float, float, float], y: float) -> float:
+        sx1, sy1, sx2, sy2 = seg
+        dy = sy2 - sy1
+        if abs(dy) < 1e-6:
+            return sx1
+        return sx1 + (sx2 - sx1) * (y - sy1) / dy
+
+    horiz: List[Tuple[float, float, float, float]] = []
+    left_s: List[Tuple[float, float, float, float]] = []
+    right_s: List[Tuple[float, float, float, float]] = []
+    for x1, y1, x2, y2 in lines_arr:
+        x1, y1, x2, y2 = float(x1), float(y1), float(x2), float(y2)
+        if y2 < y1:
+            x1, y1, x2, y2 = x2, y2, x1, y1
+        ang = float(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
+        mx, my = int(0.5 * (x1 + x2)), int(0.5 * (y1 + y2))
+        if ang <= 6.0 or ang >= 174.0:
+            above_roi = mat_px[max(0, my - 18):max(1, my - 5), max(0, mx - 40):min(w, mx + 40)]
+            below_roi = mat_px[min(h - 1, my + 5):min(h, my + 18), max(0, mx - 40):min(w, mx + 40)]
+            if above_roi.size and below_roi.size and (above_roi.mean() / 255.0) > 0.35 and (below_roi.mean() / 255.0) > 0.35:
+                horiz.append((x1, y1, x2, y2))
+        elif 45.0 <= ang <= 135.0:
+            left_roi = mat_px[max(0, my - 20):min(h, my + 20), max(0, mx - 25):max(1, mx - 6)]
+            right_roi = mat_px[max(0, my - 20):min(h, my + 20), min(w - 1, mx + 6):min(w, mx + 25)]
+            if not (left_roi.size and right_roi.size and (left_roi.mean() / 255.0) > 0.35 and (right_roi.mean() / 255.0) > 0.35):
+                continue
+            xb = _x_at_y((x1, y1, x2, y2), 0.95 * h)
+            if 95.0 <= ang <= 135.0 and mx < 0.55 * w and 0.0 <= xb <= 0.45 * w:
+                left_s.append((x1, y1, x2, y2))
+            elif 45.0 <= ang <= 85.0 and mx > 0.45 * w and 0.55 * w <= xb <= float(w):
+                right_s.append((x1, y1, x2, y2))
+
+    if not left_s or not right_s or len(horiz) < 2:
+        return None
+
+    ymid = 0.72 * h
+    left_s.sort(key=lambda s: _x_at_y(s, ymid))
+    right_s.sort(key=lambda s: _x_at_y(s, ymid), reverse=True)
+    l_ref = _x_at_y(left_s[0], ymid)
+    r_ref = _x_at_y(right_s[0], ymid)
+    l_band = [s for s in left_s if _x_at_y(s, ymid) <= l_ref + 18.0]
+    r_band = [s for s in right_s if _x_at_y(s, ymid) >= r_ref - 18.0]
+    l_line = _fit_line_from_segments(l_band)
+    r_line = _fit_line_from_segments(r_band)
+    # Ignore horizontal lines above where the doubles sidelines actually begin (e.g. elevated white net tape)
+    sideline_top_y = min(min(s[1] for s in l_band), min(s[1] for s in r_band))
+
+    def _line_x_at_y(line: Tuple[float, float, float, float], y: float) -> Optional[float]:
+        lx1, ly1, lx2, ly2 = line
+        dy = ly2 - ly1
+        if abs(dy) < 1e-6:
+            return None
+        return lx1 + (lx2 - lx1) * (y - ly1) / dy
+
+    h_in: List[Tuple[float, float, float, float]] = []
+    for s in horiz:
+        my = 0.5 * (s[1] + s[3])
+        mx = 0.5 * (s[0] + s[2])
+        if my < (sideline_top_y - 18.0):
+            continue
+        xl = _line_x_at_y(l_line, my)
+        xr = _line_x_at_y(r_line, my)
+        if xl is None or xr is None or xr <= xl:
+            continue
+        if (xl - 25.0) <= mx <= (xr + 25.0) and abs(s[2] - s[0]) >= 0.12 * (xr - xl):
+            h_in.append(s)
+    if len(h_in) < 2:
+        return None
+
+    h_in.sort(key=lambda s: 0.5 * (s[1] + s[3]))
+    y_min = 0.5 * (h_in[0][1] + h_in[0][3])
+    y_max = 0.5 * (h_in[-1][1] + h_in[-1][3])
+    if (y_max - y_min) < 0.20 * h:
+        return None
+
+    t_line = _fit_line_from_segments([s for s in h_in if 0.5 * (s[1] + s[3]) <= y_min + 12.0])
+    b_line = _fit_line_from_segments([s for s in h_in if 0.5 * (s[1] + s[3]) >= y_max - 12.0])
+
+    tl = _line_intersection(t_line, l_line)
+    tr = _line_intersection(t_line, r_line)
+    br = _line_intersection(b_line, r_line)
+    bl = _line_intersection(b_line, l_line)
+    if not (tl and tr and br and bl):
+        return None
+
+    quad = np.array([tl, tr, br, bl], dtype=np.float32)
+    area = abs(cv2.contourArea(quad))
+    in_bounds = (
+        np.all(quad[:, 0] > -0.15 * w)
+        and np.all(quad[:, 0] < 1.15 * w)
+        and np.all(quad[:, 1] > 0.25 * h)
+        and np.all(quad[:, 1] < 1.15 * h)
+    )
+    if not (in_bounds and cv2.isContourConvex(quad.astype(np.int32)) and area >= 0.10 * (w * h)):
+        return None
+
+    ordered = order_corners(quad)
+    pts_list = [[round(float(x), 1), round(float(y), 1)] for x, y in ordered]
+    if compute_homography_from_landmarks(pts_list, court_region='full') is None:
+        return None
+
+    return {
+        'detected': True,
+        'is_top_angle': True,
+        'corners': pts_list,
+        'method': 'broadcast_mat_lines',
+        'preset': 'full',
+        'landmark_keys': CALIBRATION_PRESETS['full'],
+    }
+
+
 def detect_white_line_court(frame: np.ndarray) -> Dict:
     """
-    Detect badminton court corners on wood floors or green/blue mats:
-    1. First tries full top-angle mat contour detection (`court_mat`).
-    2. Otherwise restricts white-line detection strictly to the **floor ROI**
+    Detect badminton court corners on wood floors or green/blue/red broadcast mats:
+    1. First tries adaptive broadcast-mat inner white-line fitting (`broadcast_mat_lines`).
+    2. Next falls back to top-angle mat contour detection (`court_mat`).
+    3. Otherwise restricts white-line detection strictly to the **floor ROI**
        (ignoring white doors, walls, and basketball backboards), and uses
        `detect_net_in_frame()` to anchor partial-court side views onto the full
        6.10m x 13.40m BWF court.
     """
     if frame is None or frame.size == 0:
         return {'detected': False, 'is_top_angle': False, 'corners': None, 'method': 'none'}
+
+    broadcast_res = _detect_broadcast_mat_court_lines(frame)
+    if broadcast_res is not None:
+        return broadcast_res
 
     mat_res = detect_top_angle_court(frame)
     if mat_res.get('corners'):

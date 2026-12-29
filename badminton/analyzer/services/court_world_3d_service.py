@@ -77,7 +77,9 @@ class CourtWorld3D:
         self.tvec = tvec
         self.rot_matrix, _ = cv2.Rodrigues(rvec) if ok else (np.eye(3), None)
         cam_world_pos = -self.rot_matrix.T @ self.tvec.reshape(3, 1) if ok else np.zeros((3, 1))
-        self.camera_height_m = round(abs(float(cam_world_pos[2, 0])), 2)
+        self._cam_world_pos = cam_world_pos.flatten()
+        self._z_up_sign = 1.0 if float(self._cam_world_pos[2]) >= 0.0 else -1.0
+        self.camera_height_m = round(abs(float(self._cam_world_pos[2])), 2)
         self.camera_distance_m = round(float(np.linalg.norm(tvec)), 2) if ok else 0.0
 
     def project_foot_to_court(self, u: float, v: float, clamp: bool = True) -> Tuple[float, float]:
@@ -89,6 +91,42 @@ class CourtWorld3D:
             x_m = float(np.clip(x_m, -0.5, self.width_m + 0.5))
             y_m = float(np.clip(y_m, -0.5, self.length_m + 0.5))
         return round(x_m, 2), round(y_m, 2)
+
+    def project_pixel_at_height(
+        self,
+        u: float,
+        v: float,
+        z_m: float = 0.0,
+        clamp: bool = True,
+    ) -> Tuple[float, float]:
+        """
+        Intersect the camera ray through image pixel (u, v) with the horizontal plane
+        at height `z_m` meters above the court floor, eliminating aerial parallax for
+        elevated shuttlecock contacts.
+        """
+        if abs(float(z_m)) < 1e-3:
+            return self.project_foot_to_court(u, v, clamp=clamp)
+        try:
+            k_inv = np.linalg.inv(self.camera_matrix)
+            ray_cam = k_inv @ np.array([float(u), float(v), 1.0], dtype=np.float64)
+            ray_world = self.rot_matrix.T @ ray_cam
+            rz = float(ray_world[2])
+            if abs(rz) < 1e-5:
+                return self.project_foot_to_court(u, v, clamp=clamp)
+            z_plane = self._z_up_sign * float(z_m)
+            t = (z_plane - float(self._cam_world_pos[2])) / rz
+            if not math.isfinite(t) or t <= 0.0:
+                return self.project_foot_to_court(u, v, clamp=clamp)
+            hit = self._cam_world_pos + t * ray_world
+            x_m, y_m = float(hit[0]), float(hit[1])
+            if not (math.isfinite(x_m) and math.isfinite(y_m)):
+                return self.project_foot_to_court(u, v, clamp=clamp)
+            if clamp:
+                x_m = float(np.clip(x_m, -0.5, self.width_m + 0.5))
+                y_m = float(np.clip(y_m, -0.5, self.length_m + 0.5))
+            return round(x_m, 2), round(y_m, 2)
+        except Exception:
+            return self.project_foot_to_court(u, v, clamp=clamp)
 
     def court_to_image(self, x_m: float, y_m: float) -> Tuple[int, int]:
         """Project metric court coordinates (X_m, Y_m) back into image pixels."""

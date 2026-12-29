@@ -10,6 +10,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.10.0] - 2026-12-29
+
+### Added
+- **12-shot RallyLens taxonomy (`shuttle_trajectory_service.py`):** Expanded `classify_rally_stroke()` with `STROKE_TYPE_LABELS` covering `serve`, `smash`, `drop`, `clear`, `net_shot`, `net_kill`, `lift`, `push`, `drive`, `block`, `defensive_lift`, and `lob`, driven by origin/target depth from the net, flight time, trajectory arc height, and previous-shot context (eliminating rear-broadcast perspective bias).
+- **Broadcast-mat white-line auto-calibration (`court_calibration_service.py`):** Added `_detect_broadcast_mat_court_lines()` with adaptive circular-hue mat masking (supporting red/crimson, blue, and green BWF tour mats), solid overlay rejection (e.g. `PLAY OF THE DAY` banners), and `sideline_top_y` filtering to ignore the elevated white net tape.
+- **3D ray-plane height projection (`court_world_3d_service.py`):** Added `CourtWorld3D.project_pixel_at_height(u, v, z_m)` to eliminate aerial parallax when estimating elevated shuttle contact coordinates.
+- **Interactive shot depth & trajectory arrows (`analysis_detail.html`):** Updated Rally Stroke Timeline pills with shot labels, target depth (m + `front`/`mid`/`deep`), `straight`/`cross` direction, shot-family color coding, and hover/click SVG shot arrows (`origin_point` → `landing_point`) on `#bwfCourtSvg`.
+- **Tests:** Added `RallyLensBroadcastDepthAndShotTypesTests` (`4` tests) in `test_upgrades.py`.
+
+### Fixed
+- **Opposite-player depth & off-court umpire filtering (`badminton_pose_estimator.py`, `shuttle_trajectory_service.py`):** Filtered off-court umpires/line judges/spectators in `MultiPlayerTracker`, tightened `game_analysis` `detector_stride` to `12`, matched strokes to players' upper-body/overhead envelope with tie-breaking alternation, and projected landing depth from the **receiving player's floor-plane foot anchor** instead of airborne contact pixels. Verified on Analysis #19 (`bwf_singles_rally_44s.mp4`): `camera_height_m` `0.64m → 4.27m`, corners `[[638.5, 515.5], [1279.1, 517.8], [1558.0, 1022.1], [361.9, 1018.7]]`, far positions inside court (`y_m = 1.53–3.67m` vs `-0.5m`), and `7` distinct shot types detected across both players.
+
+---
+
 ## [2.9.0] - 2026-12-24
 
 ### Added
@@ -335,7 +349,8 @@ Initial Django port from the V1–V5 Gradio prototype documented in the FYP repo
 
 ---
 
-[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.9.0...HEAD
+[Unreleased]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.10.0...HEAD
+[2.10.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.9.0...v2.10.0
 [2.9.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.8.0...v2.9.0
 [2.8.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.7.0...v2.8.0
 [2.7.0]: https://github.com/S4njeed/BadmintonAnalysisDjango/compare/v2.6.0...v2.7.0

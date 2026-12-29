@@ -1533,3 +1533,154 @@ class ExternalWorkerAndProductionTests(TestCase):
         job.refresh_from_db()
         self.assertEqual(job.status, "completed")
         self.assertEqual(job.progress, 100)
+
+
+class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
+    def test_broadcast_red_mat_court_detection_ignores_banner_and_net_tape(self):
+        # Synthetic 1080p red BWF broadcast mat with a floating white net tape above the far baseline
+        # and a solid white broadcast overlay banner covering part of the left side.
+        frame = np.full((1080, 1920, 3), (30, 30, 30), dtype=np.uint8)
+        # Red arena wall behind net
+        frame[340:520, 480:1440] = (55, 45, 210)
+        # Red court trapezoid + apron
+        apron = np.array([[490, 500], [1430, 500], [1740, 1060], [180, 1060]], dtype=np.int32)
+        cv2.fillPoly(frame, [apron], (60, 50, 235))
+        # Doubles court boundary lines (far baseline y=520, near baseline y=1020)
+        court = np.array([[640, 520], [1280, 520], [1560, 1020], [360, 1020]], dtype=np.int32)
+        cv2.polylines(frame, [court], isClosed=True, color=(250, 250, 250), thickness=5)
+        # Service & center lines
+        cv2.line(frame, (550, 690), (1370, 690), (250, 250, 250), 4)
+        cv2.line(frame, (460, 845), (1460, 845), (250, 250, 250), 4)
+        cv2.line(frame, (960, 520), (960, 1020), (250, 250, 250), 4)
+        # Floating white net tape ABOVE far baseline (y=440) — MUST be ignored!
+        cv2.line(frame, (580, 440), (1340, 440), (255, 255, 255), 5)
+        # Solid white broadcast graphic banner — MUST be ignored!
+        cv2.rectangle(frame, (120, 760), (540, 900), (255, 255, 255), -1)
+
+        res = detect_white_line_court(frame)
+        self.assertTrue(res["detected"])
+        self.assertEqual(res["method"], "broadcast_mat_lines")
+        self.assertEqual(res["preset"], "full")
+        top_ys = sorted(p[1] for p in res["corners"])[:2]
+        bot_ys = sorted(p[1] for p in res["corners"])[2:]
+        self.assertGreater(top_ys[0], 490.0)
+        self.assertLess(top_ys[1], 550.0)
+        self.assertGreater(bot_ys[0], 980.0)
+
+    def test_project_pixel_at_height_reduces_aerial_parallax(self):
+        # Perspective trapezoid simulating an elevated rear broadcast camera
+        pts = [[638.5, 515.5], [1279.1, 517.8], [1558.0, 1022.1], [361.9, 1018.7]]
+        cw = CourtWorld3D(pts, (1080, 1920), court_region="full")
+        self.assertGreater(cw.camera_height_m, 2.5)
+        # An airborne shuttle at net center pixel (960, 520) projects near far baseline on z=0,
+        # whereas projecting to z=1.6m brings it much closer to the camera (larger y_m).
+        _, y_floor = cw.project_foot_to_court(960.0, 520.0, clamp=False)
+        _, y_air = cw.project_pixel_at_height(960.0, 520.0, z_m=1.6, clamp=False)
+        self.assertGreater(y_air, y_floor + 0.5)
+
+    def test_multi_player_tracker_filters_off_court_umpires(self):
+        from analyzer.services.badminton_pose_estimator import MultiPlayerTracker
+
+        pts = [[638.5, 515.5], [1279.1, 517.8], [1558.0, 1022.1], [361.9, 1018.7]]
+        cw = CourtWorld3D(pts, (1080, 1920), court_region="full")
+        mpt = MultiPlayerTracker(max_players=2)
+
+        boxes = np.array([
+            [1520, 320, 1680, 680],  # Umpire chair on far right (off-court!)
+            [200, 440, 320, 650],    # Service judge on left (off-court!)
+            [860, 460, 960, 610],    # Real far player standing on court
+            [930, 680, 1100, 930],   # Real near player standing on court
+        ], dtype=np.float32)
+        tracked = mpt.update(boxes, frame_idx=10, timestamp=0.4, court_world=cw)
+        self.assertEqual(len(tracked), 2)
+        by_role = {p["role"]: p for p in tracked}
+        self.assertIn("near", by_role)
+        self.assertIn("far", by_role)
+        self.assertGreater(by_role["far"]["y_m"], 0.0)
+        self.assertLess(by_role["far"]["y_m"], 6.7)
+        self.assertGreater(by_role["near"]["y_m"], 6.7)
+        self.assertLess(by_role["near"]["y_m"], 13.4)
+
+    def test_full_12_shot_rally_classification_and_receiver_foot_depth(self):
+        from analyzer.services.shuttle_trajectory_service import (
+            STROKE_TYPE_LABELS,
+            classify_rally_stroke,
+            detect_rally_strokes,
+        )
+
+        self.assertEqual(len(STROKE_TYPE_LABELS), 12)
+        self.assertEqual(
+            classify_rally_stroke(0.0, 300.0, origin_depth_m=3.2, target_depth_m=3.0, flight_time_s=0.9, stroke_index=1),
+            "serve",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 720.0, 150.0, origin_depth_m=1.5, target_depth_m=3.0, flight_time_s=0.38),
+            "net_kill",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 260.0, origin_depth_m=1.2, target_depth_m=1.4, flight_time_s=0.55),
+            "net_shot",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 280.0, origin_depth_m=1.4, target_depth_m=5.0, flight_time_s=0.95, arc_height_px=65.0),
+            "lift",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 480.0, origin_depth_m=1.8, target_depth_m=3.5, flight_time_s=0.55),
+            "push",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 700.0, 180.0, origin_depth_m=5.0, target_depth_m=3.2, flight_time_s=0.50),
+            "smash",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 260.0, origin_depth_m=5.0, target_depth_m=1.5, flight_time_s=0.70),
+            "drop",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 400.0, origin_depth_m=5.0, target_depth_m=5.4, flight_time_s=1.05, arc_height_px=90.0),
+            "clear",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 300.0, origin_depth_m=3.0, target_depth_m=1.6, flight_time_s=0.50, prev_stroke_type="smash"),
+            "block",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 360.0, origin_depth_m=3.8, target_depth_m=5.2, flight_time_s=0.95, arc_height_px=75.0, prev_stroke_type="smash"),
+            "defensive_lift",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 350.0, origin_depth_m=3.2, target_depth_m=5.1, flight_time_s=1.0, arc_height_px=80.0),
+            "lob",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 560.0, origin_depth_m=3.2, target_depth_m=3.2, flight_time_s=0.45),
+            "drive",
+        )
+
+        # Verify detect_rally_strokes uses receiver's floor foot position (not airborne contact pixel!)
+        pts = [[638.5, 515.5], [1279.1, 517.8], [1558.0, 1022.1], [361.9, 1018.7]]
+        cw = CourtWorld3D(pts, (1080, 1920), court_region="full")
+        traj = [
+            {"frame_idx": 0, "timestamp": 0.00, "x": 960.0, "y": 820.0, "vx": 0.0, "vy": 0.0, "speed_px_s": 500.0},
+            {"frame_idx": 3, "timestamp": 0.12, "x": 960.0, "y": 780.0, "vx": 0.0, "vy": -330.0, "speed_px_s": 500.0},
+            {"frame_idx": 6, "timestamp": 0.24, "x": 960.0, "y": 600.0, "vx": 0.0, "vy": -1500.0, "speed_px_s": 1500.0},
+            {"frame_idx": 9, "timestamp": 0.36, "x": 960.0, "y": 440.0, "vx": 0.0, "vy": -1330.0, "speed_px_s": 1330.0},
+            {"frame_idx": 12, "timestamp": 0.48, "x": 960.0, "y": 320.0, "vx": 0.0, "vy": -1000.0, "speed_px_s": 1000.0},
+            {"frame_idx": 15, "timestamp": 0.60, "x": 960.0, "y": 470.0, "vx": 0.0, "vy": 1250.0, "speed_px_s": 1250.0},
+            {"frame_idx": 18, "timestamp": 0.72, "x": 960.0, "y": 640.0, "vx": 0.0, "vy": 1400.0, "speed_px_s": 1400.0},
+            {"frame_idx": 21, "timestamp": 0.84, "x": 960.0, "y": 810.0, "vx": 0.0, "vy": 1400.0, "speed_px_s": 1400.0},
+            {"frame_idx": 24, "timestamp": 0.96, "x": 960.0, "y": 720.0, "vx": 0.0, "vy": -750.0, "speed_px_s": 750.0},
+        ]
+        tracks = [
+            {"frame_idx": 3, "players": [{"role": "near", "bbox": [900, 680, 1020, 920], "x_m": 3.05, "y_m": 10.6}]},
+            {"frame_idx": 12, "players": [{"role": "far", "bbox": [900, 440, 1020, 580], "x_m": 3.10, "y_m": 2.15}]},
+            {"frame_idx": 21, "players": [{"role": "near", "bbox": [900, 680, 1020, 920], "x_m": 3.05, "y_m": 10.6}]},
+        ]
+        rally = detect_rally_strokes(traj, player_tracks=tracks, court_world=cw, fps=25.0, min_gap_sec=0.25)
+        self.assertGreaterEqual(rally["stroke_count"], 2)
+        first = rally["strokes"][0]
+        self.assertIn("stroke_label", first)
+        self.assertIn("target_depth_band", first)
+        self.assertIsNotNone(first["landing_point"])
+        self.assertAlmostEqual(first["landing_point"]["y_m"], 2.15, delta=0.1)
