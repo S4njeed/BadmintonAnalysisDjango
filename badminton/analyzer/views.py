@@ -161,6 +161,26 @@ def analysis_detail(request, analysis_id):
         run_entry and run_entry.get('status') in ('starting', 'running') and not analysis.is_analyzed
     )
 
+    rally_strokes_near = []
+    rally_strokes_far = []
+    top_court_zones = []
+    if is_game_analysis:
+        raw_strokes = (summary.get('rally_analysis') or {}).get('strokes') or []
+        for st in raw_strokes:
+            if not isinstance(st, dict):
+                continue
+            role = str(st.get('player_role') or '').strip().lower()
+            if role == 'near':
+                rally_strokes_near.append(st)
+            elif role == 'far':
+                rally_strokes_far.append(st)
+        zone_dist = ((summary.get('court_world_3d') or {}).get('zone_distribution')) or {}
+        if isinstance(zone_dist, dict) and zone_dist:
+            top_court_zones = sorted(
+                ((k, v) for k, v in zone_dist.items() if isinstance(v, (int, float))),
+                key=lambda kv: -float(kv[1]),
+            )[:3]
+
     context = {
         'analysis': analysis,
         'is_running': is_actually_running,
@@ -172,6 +192,9 @@ def analysis_detail(request, analysis_id):
         'is_game_analysis': is_game_analysis,
         'rally_stats': rally_stats,
         'rally_shot_breakdown': rally_shot_breakdown,
+        'rally_strokes_near': rally_strokes_near,
+        'rally_strokes_far': rally_strokes_far,
+        'top_court_zones': top_court_zones,
         'shot_groups': VideoAnalysis.SHOT_GROUPS,
     }
     return render(request, 'analyzer/analysis_detail.html', context)

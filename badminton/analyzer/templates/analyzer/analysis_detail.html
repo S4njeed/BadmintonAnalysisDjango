@@ -173,6 +173,63 @@
         border-radius: 0.5rem;
         padding: 0.9rem 1.05rem;
     }
+
+    /* Compact Split Near vs Far Rally Timeline */
+    .rally-shot-list {
+        max-height: 310px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-right: 4px;
+    }
+    .rally-shot-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+        padding: 5px 8px;
+        background: #0f172a;
+        color: #e2e8f0;
+        border: 1px solid #334155;
+        border-left: 3px solid #f59e0b;
+        border-radius: 5px;
+        font-size: 0.78rem;
+        line-height: 1.25;
+        text-align: left;
+        transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .rally-shot-row:hover,
+    .rally-shot-row.active {
+        background: #334155;
+        color: #ffffff;
+        border-color: #64748b;
+    }
+    .rally-shot-row.fam-attack { border-left-color: #ef4444; }
+    .rally-shot-row.fam-deep { border-left-color: #38bdf8; }
+    .rally-shot-row.fam-soft { border-left-color: #22c55e; }
+    .rally-shot-row.fam-flat { border-left-color: #facc15; }
+    .rally-role-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex-shrink: 0;
+    }
+    .rally-view-btn {
+        font-size: 0.74rem;
+        padding: 2px 9px;
+    }
+    .rally-inspector {
+        background: #0f172a;
+        border: 1px solid #334155;
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 0.78rem;
+        color: #cbd5e1;
+        min-height: 30px;
+    }
 </style>
 {% endblock %}
 
@@ -1160,7 +1217,7 @@
                 <div class="card-body">
                     <div class="row g-4 align-items-start">
                         <!-- 2D BWF Court Minimap -->
-                        <div class="col-lg-5 text-center">
+                        <div class="col-lg-4 text-center">
                             <div class="p-3 rounded" style="background: #1e293b;">
                                 <div class="d-flex justify-content-between align-items-center mb-2">
                                     <span class="badge bg-success">BWF Court (6.10m × 13.40m)</span>
@@ -1189,9 +1246,15 @@
                                     <g id="courtMarkers"></g>
                                     <g id="rallyShotArrow"></g>
                                 </svg>
-                                {% if analysis.analysis_summary.court_world_3d.zone_distribution %}
+                                {% if top_court_zones %}
                                 <div class="mt-2 d-flex flex-wrap justify-content-center gap-1">
-                                    {% for zname, zpct in analysis.analysis_summary.court_world_3d.zone_distribution.items %}
+                                    {% for zname, zpct in top_court_zones %}
+                                    <span class="badge bg-dark border border-secondary">{{ zname }}: {{ zpct }}%</span>
+                                    {% endfor %}
+                                </div>
+                                {% elif analysis.analysis_summary.court_world_3d.zone_distribution %}
+                                <div class="mt-2 d-flex flex-wrap justify-content-center gap-1">
+                                    {% for zname, zpct in analysis.analysis_summary.court_world_3d.zone_distribution.items|slice:":3" %}
                                     <span class="badge bg-dark border border-secondary">{{ zname }}: {{ zpct }}%</span>
                                     {% endfor %}
                                 </div>
@@ -1200,7 +1263,7 @@
                         </div>
 
                         <!-- Interactive Calibration Canvas & Telemetry -->
-                        <div class="col-lg-7">
+                        <div class="col-lg-8">
                             <div id="calibrationPanel" style="display: none; background: #1e293b;" class="p-3 rounded mb-3">
                                 <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
                                     <h5 class="h6 text-info mb-0"><i class="fas fa-vector-square me-1"></i>Interactive Court &amp; Net Calibration</h5>
@@ -1232,39 +1295,90 @@
                             {% if analysis.analysis_summary.rally_analysis %}
                             <div class="p-3 rounded" style="background: #1e293b; border: 1px solid #334155;">
                                 <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
-                                    <h5 class="h6 text-info mb-0"><i class="fas fa-stream me-1"></i>Rally Stroke Timeline</h5>
-                                    <div class="d-flex flex-wrap gap-1">
+                                    <div class="d-flex align-items-center gap-2">
+                                        <h5 class="h6 text-info mb-0"><i class="fas fa-stream me-1"></i>Rally Stroke Timeline</h5>
                                         <span class="badge bg-info text-dark">Strokes: {{ analysis.analysis_summary.rally_analysis.stroke_count|default:0 }}</span>
-                                        <span class="badge bg-secondary">Duration: {{ analysis.analysis_summary.rally_analysis.rally_duration_s|default:0 }}s</span>
-                                        <span class="badge bg-primary">Players: {{ analysis.analysis_summary.rally_analysis.players_detected|default:0 }}</span>
+                                        <span class="badge bg-secondary">{{ analysis.analysis_summary.rally_analysis.rally_duration_s|default:0 }}s</span>
+                                    </div>
+                                    <div class="btn-group btn-group-sm" role="group" aria-label="Rally view mode">
+                                        <button type="button" class="btn btn-info rally-view-btn active" data-view="split">Split</button>
+                                        <button type="button" class="btn btn-outline-secondary text-light rally-view-btn" data-view="near">Near ({{ rally_strokes_near|length }})</button>
+                                        <button type="button" class="btn btn-outline-secondary text-light rally-view-btn" data-view="far">Far ({{ rally_strokes_far|length }})</button>
+                                        <button type="button" class="btn btn-outline-secondary text-light rally-view-btn" data-view="chrono">All</button>
                                     </div>
                                 </div>
-                                {% if analysis.analysis_summary.rally_analysis.stroke_type_counts %}
-                                <div class="d-flex flex-wrap gap-1 mb-2">
-                                    {% for stype, scount in analysis.analysis_summary.rally_analysis.stroke_type_counts.items %}
-                                    <span class="badge bg-dark border border-secondary text-uppercase">{{ stype }}: {{ scount }}</span>
-                                    {% endfor %}
+
+                                <div id="rallyShotInspector" class="rally-inspector mb-2">
+                                    Hover a shot to preview its court arrow · Click to jump to that moment in the video
                                 </div>
-                                {% endif %}
-                                <div class="d-flex flex-wrap gap-2" id="rallyStrokeTimeline">
-                                    {% for st in analysis.analysis_summary.rally_analysis.strokes %}
-                                    <button type="button"
-                                            class="btn btn-sm rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'jump_smash' or st.stroke_type == 'half_smash' or st.stroke_type == 'stick_smash' or st.stroke_type == 'backhand_smash' or st.stroke_type == 'net_kill' or st.stroke_type == 'brush_shot' %}btn-outline-danger{% elif st.stroke_type == 'clear' or st.stroke_type == 'attacking_clear' or st.stroke_type == 'backhand_clear' or st.stroke_type == 'around_the_head_clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}btn-outline-info{% elif st.stroke_type == 'drop' or st.stroke_type == 'drop_shot' or st.stroke_type == 'slow_drop' or st.stroke_type == 'sliced_drop' or st.stroke_type == 'backhand_drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'tumbling_net' or st.stroke_type == 'cross_net' or st.stroke_type == 'block' %}btn-outline-success{% else %}btn-outline-warning{% endif %}"
-                                            data-timestamp="{{ st.timestamp }}"
-                                            data-stroke-index="{{ st.stroke_index }}">
-                                        #{{ st.stroke_index }} {{ st.stroke_label|default:st.stroke_type|title }} · {{ st.timestamp|floatformat:2 }}s
-                                        {% if st.player_role != 'unknown' %}<span class="ms-1 opacity-75">({{ st.player_role|title }})</span>{% endif %}
-                                        {% if st.target_depth_m is not None %}<span class="ms-1 opacity-75">· {{ st.target_depth_m|floatformat:1 }}m {{ st.target_depth_band|title }}</span>{% endif %}
-                                        {% if st.direction %}<span class="ms-1 opacity-75">· {{ st.direction|title }}</span>{% endif %}
-                                    </button>
-                                    {% empty %}
-                                    <span class="small text-secondary">No multi-stroke reversals detected in this clip.</span>
-                                    {% endfor %}
+
+                                <div id="rallyStrokeTimeline">
+                                    <!-- Split / Near / Far view -->
+                                    <div class="row g-2" id="rallySplitContainer">
+                                        <div class="col-md-6" id="rallyNearCol">
+                                            <div class="small fw-bold mb-1 d-flex justify-content-between" style="color:#38bdf8;">
+                                                <span><span class="rally-role-dot me-1" style="background:#38bdf8;"></span>Near Player</span>
+                                                <span class="text-secondary fw-normal">{{ rally_strokes_near|length }} shots</span>
+                                            </div>
+                                            <div class="rally-shot-list">
+                                                {% for st in rally_strokes_near %}
+                                                <button type="button"
+                                                        class="rally-shot-row rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'jump_smash' or st.stroke_type == 'half_smash' or st.stroke_type == 'stick_smash' or st.stroke_type == 'backhand_smash' or st.stroke_type == 'net_kill' or st.stroke_type == 'brush_shot' %}fam-attack{% elif st.stroke_type == 'clear' or st.stroke_type == 'attacking_clear' or st.stroke_type == 'backhand_clear' or st.stroke_type == 'around_the_head_clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}fam-deep{% elif st.stroke_type == 'drop' or st.stroke_type == 'drop_shot' or st.stroke_type == 'slow_drop' or st.stroke_type == 'sliced_drop' or st.stroke_type == 'backhand_drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'tumbling_net' or st.stroke_type == 'cross_net' or st.stroke_type == 'block' %}fam-soft{% else %}fam-flat{% endif %}"
+                                                        data-timestamp="{{ st.timestamp }}"
+                                                        data-stroke-index="{{ st.stroke_index }}">
+                                                    <span class="text-truncate"><strong class="text-secondary me-1">#{{ st.stroke_index }}</strong>{{ st.stroke_label|default:st.stroke_type|title }}</span>
+                                                    <span class="font-monospace text-secondary flex-shrink-0">{{ st.timestamp|floatformat:2 }}s</span>
+                                                </button>
+                                                {% empty %}
+                                                <span class="small text-secondary">No near-player shots detected.</span>
+                                                {% endfor %}
+                                            </div>
+                                        </div>
+                                        <div class="col-md-6" id="rallyFarCol">
+                                            <div class="small fw-bold mb-1 d-flex justify-content-between" style="color:#f59e0b;">
+                                                <span><span class="rally-role-dot me-1" style="background:#f59e0b;"></span>Far Player</span>
+                                                <span class="text-secondary fw-normal">{{ rally_strokes_far|length }} shots</span>
+                                            </div>
+                                            <div class="rally-shot-list">
+                                                {% for st in rally_strokes_far %}
+                                                <button type="button"
+                                                        class="rally-shot-row rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'jump_smash' or st.stroke_type == 'half_smash' or st.stroke_type == 'stick_smash' or st.stroke_type == 'backhand_smash' or st.stroke_type == 'net_kill' or st.stroke_type == 'brush_shot' %}fam-attack{% elif st.stroke_type == 'clear' or st.stroke_type == 'attacking_clear' or st.stroke_type == 'backhand_clear' or st.stroke_type == 'around_the_head_clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}fam-deep{% elif st.stroke_type == 'drop' or st.stroke_type == 'drop_shot' or st.stroke_type == 'slow_drop' or st.stroke_type == 'sliced_drop' or st.stroke_type == 'backhand_drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'tumbling_net' or st.stroke_type == 'cross_net' or st.stroke_type == 'block' %}fam-soft{% else %}fam-flat{% endif %}"
+                                                        data-timestamp="{{ st.timestamp }}"
+                                                        data-stroke-index="{{ st.stroke_index }}">
+                                                    <span class="text-truncate"><strong class="text-secondary me-1">#{{ st.stroke_index }}</strong>{{ st.stroke_label|default:st.stroke_type|title }}</span>
+                                                    <span class="font-monospace text-secondary flex-shrink-0">{{ st.timestamp|floatformat:2 }}s</span>
+                                                </button>
+                                                {% empty %}
+                                                <span class="small text-secondary">No far-player shots detected.</span>
+                                                {% endfor %}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <!-- Chronological exchange view -->
+                                    <div id="rallyChronoContainer" class="rally-shot-list" style="display: none;">
+                                        {% for st in analysis.analysis_summary.rally_analysis.strokes %}
+                                        <button type="button"
+                                                class="rally-shot-row rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'jump_smash' or st.stroke_type == 'half_smash' or st.stroke_type == 'stick_smash' or st.stroke_type == 'backhand_smash' or st.stroke_type == 'net_kill' or st.stroke_type == 'brush_shot' %}fam-attack{% elif st.stroke_type == 'clear' or st.stroke_type == 'attacking_clear' or st.stroke_type == 'backhand_clear' or st.stroke_type == 'around_the_head_clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}fam-deep{% elif st.stroke_type == 'drop' or st.stroke_type == 'drop_shot' or st.stroke_type == 'slow_drop' or st.stroke_type == 'sliced_drop' or st.stroke_type == 'backhand_drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'tumbling_net' or st.stroke_type == 'cross_net' or st.stroke_type == 'block' %}fam-soft{% else %}fam-flat{% endif %}"
+                                                data-timestamp="{{ st.timestamp }}"
+                                                data-stroke-index="{{ st.stroke_index }}">
+                                            <span class="d-flex align-items-center gap-2 text-truncate">
+                                                <span class="rally-role-dot" style="background:{% if st.player_role == 'near' %}#38bdf8{% elif st.player_role == 'far' %}#f59e0b{% else %}#94a3b8{% endif %};"></span>
+                                                <span><strong class="text-secondary me-1">#{{ st.stroke_index }}</strong>{{ st.stroke_label|default:st.stroke_type|title }}</span>
+                                            </span>
+                                            <span class="font-monospace text-secondary flex-shrink-0">
+                                                {{ st.timestamp|floatformat:2 }}s{% if st.target_depth_band %} · {{ st.target_depth_band|title }}{% endif %}
+                                            </span>
+                                        </button>
+                                        {% empty %}
+                                        <span class="small text-secondary">No multi-stroke reversals detected in this clip.</span>
+                                        {% endfor %}
+                                    </div>
                                 </div>
+
                                 <div class="small text-secondary mt-2">
-                                    Map legend: <span style="color:#38bdf8;">●</span> Near · <span style="color:#f59e0b;">●</span> Far ·
-                                    <span style="color:#ef4444;">●</span> Smash / Net Kill · <span style="color:#60a5fa;">●</span> Clear / Lift / Lob ·
-                                    <span style="color:#22c55e;">●</span> Drop / Net / Block · <span style="color:#facc15;">●</span> Drive / Push / Serve
+                                    <span style="color:#ef4444;">▍</span>Smash/Kill · <span style="color:#38bdf8;">▍</span>Clear/Lift ·
+                                    <span style="color:#22c55e;">▍</span>Drop/Net/Block · <span style="color:#facc15;">▍</span>Drive/Push/Serve
                                 </div>
                             </div>
                             {{ analysis.analysis_summary.rally_analysis|json_script:"rally-analysis-json" }}
@@ -2116,8 +2230,14 @@
             });
         }
 
+        let rallyParsedData = null;
+        const rallyJsonEl = document.getElementById('rally-analysis-json');
+        if (rallyJsonEl) {
+            try { rallyParsedData = JSON.parse(rallyJsonEl.textContent); } catch (err) { rallyParsedData = null; }
+        }
+
         const courtWorldEl = document.getElementById('court-world-json');
-        if (courtWorldEl) {
+        if (courtWorldEl && !rallyParsedData) {
             try {
                 const courtWorldParsed = JSON.parse(courtWorldEl.textContent);
                 if (courtWorldParsed) renderCourtMarkers(courtWorldParsed);
@@ -2126,25 +2246,28 @@
             }
         }
 
-        function renderRallyOverlay(rallyData) {
+        function renderRallyOverlay(rallyData, roleFilter) {
             const markersGroup = document.getElementById('courtMarkers');
             if (!markersGroup || !rallyData) return;
+            markersGroup.replaceChildren();
             const svgNs = "http://www.w3.org/2000/svg";
             const toSvgX = (xm) => Math.max(4, Math.min(301, (xm / 6.10) * 305));
             const toSvgY = (ym) => Math.max(4, Math.min(666, (ym / 13.40) * 670));
+            const activeRole = roleFilter || 'all';
 
             const roleColors = { near: '#38bdf8', far: '#f59e0b' };
             const posByRole = rallyData.player_positions_by_role || {};
             Object.entries(posByRole).forEach(([role, pts]) => {
+                if (activeRole !== 'all' && role !== activeRole) return;
                 if (!Array.isArray(pts)) return;
                 pts.forEach(p => {
                     if (!p || typeof p.x_m !== 'number' || typeof p.y_m !== 'number') return;
                     const dot = document.createElementNS(svgNs, 'circle');
                     dot.setAttribute('cx', toSvgX(p.x_m).toFixed(1));
                     dot.setAttribute('cy', toSvgY(p.y_m).toFixed(1));
-                    dot.setAttribute('r', '4');
+                    dot.setAttribute('r', '3.5');
                     dot.setAttribute('fill', roleColors[role] || '#cbd5e1');
-                    dot.setAttribute('fill-opacity', '0.55');
+                    dot.setAttribute('fill-opacity', '0.35');
                     markersGroup.appendChild(dot);
                 });
             });
@@ -2162,10 +2285,11 @@
             const landings = rallyData.landing_points || [];
             landings.forEach(lp => {
                 if (!lp || typeof lp.x_m !== 'number' || typeof lp.y_m !== 'number') return;
+                if (activeRole !== 'all' && lp.player_role && lp.player_role !== activeRole) return;
                 const halo = document.createElementNS(svgNs, 'circle');
                 halo.setAttribute('cx', toSvgX(lp.x_m).toFixed(1));
                 halo.setAttribute('cy', toSvgY(lp.y_m).toFixed(1));
-                halo.setAttribute('r', '10');
+                halo.setAttribute('r', '9');
                 halo.setAttribute('fill', landingColors[lp.stroke_type] || '#facc15');
                 halo.setAttribute('fill-opacity', '0.28');
                 markersGroup.appendChild(halo);
@@ -2184,7 +2308,7 @@
         function drawRallyShotArrow(strokeObj) {
             const arrowGroup = document.getElementById('rallyShotArrow');
             if (!arrowGroup) return;
-            arrowGroup.innerHTML = '';
+            arrowGroup.replaceChildren();
             if (!strokeObj || !strokeObj.origin_point || !strokeObj.landing_point) return;
             const ox = strokeObj.origin_point.x_m, oy = strokeObj.origin_point.y_m;
             const lx = strokeObj.landing_point.x_m, ly = strokeObj.landing_point.y_m;
@@ -2225,16 +2349,66 @@
             arrowGroup.appendChild(tDot);
         }
 
-        let rallyParsedData = null;
-        const rallyJsonEl = document.getElementById('rally-analysis-json');
-        if (rallyJsonEl) {
-            try {
-                rallyParsedData = JSON.parse(rallyJsonEl.textContent);
-                if (rallyParsedData) renderRallyOverlay(rallyParsedData);
-            } catch (err) {
-                console.warn('Invalid rally analysis JSON');
+        const inspectorEl = document.getElementById('rallyShotInspector');
+        const defaultInspectorText = 'Hover a shot to preview its court arrow · Click to jump to that moment in the video';
+        let currentRoleFilter = 'all';
+
+        function formatInspector(s) {
+            if (!s) return defaultInspectorText;
+            const parts = ['#' + s.stroke_index + ' ' + (s.stroke_label || s.stroke_type || 'Shot')];
+            if (typeof s.timestamp === 'number') parts.push(s.timestamp.toFixed(2) + 's');
+            if (s.player_role && s.player_role !== 'unknown') parts.push(s.player_role.charAt(0).toUpperCase() + s.player_role.slice(1) + ' Player');
+            if (typeof s.target_depth_m === 'number') {
+                parts.push(s.target_depth_m.toFixed(1) + 'm ' + (s.target_depth_band ? s.target_depth_band.charAt(0).toUpperCase() + s.target_depth_band.slice(1) : ''));
             }
+            if (s.direction) parts.push(s.direction.charAt(0).toUpperCase() + s.direction.slice(1));
+            if (typeof s.shuttle_speed_kmh === 'number') parts.push(s.shuttle_speed_kmh.toFixed(0) + ' km/h');
+            return parts.join(' · ');
         }
+
+        if (rallyParsedData) {
+            renderRallyOverlay(rallyParsedData, 'all');
+        }
+
+        const splitCont = document.getElementById('rallySplitContainer');
+        const chronoCont = document.getElementById('rallyChronoContainer');
+        const nearCol = document.getElementById('rallyNearCol');
+        const farCol = document.getElementById('rallyFarCol');
+        document.querySelectorAll('.rally-view-btn').forEach(btn => {
+            btn.addEventListener('click', function() {
+                const view = btn.getAttribute('data-view') || 'split';
+                document.querySelectorAll('.rally-view-btn').forEach(b => {
+                    b.classList.remove('btn-info', 'active');
+                    b.classList.add('btn-outline-secondary', 'text-light');
+                });
+                btn.classList.add('btn-info', 'active');
+                btn.classList.remove('btn-outline-secondary', 'text-light');
+
+                if (view === 'chrono') {
+                    if (splitCont) splitCont.style.display = 'none';
+                    if (chronoCont) chronoCont.style.display = 'flex';
+                    currentRoleFilter = 'all';
+                } else {
+                    if (splitCont) splitCont.style.display = 'flex';
+                    if (chronoCont) chronoCont.style.display = 'none';
+                    if (view === 'near') {
+                        if (nearCol) { nearCol.style.display = 'block'; nearCol.className = 'col-12'; }
+                        if (farCol) farCol.style.display = 'none';
+                        currentRoleFilter = 'near';
+                    } else if (view === 'far') {
+                        if (farCol) { farCol.style.display = 'block'; farCol.className = 'col-12'; }
+                        if (nearCol) nearCol.style.display = 'none';
+                        currentRoleFilter = 'far';
+                    } else {
+                        if (nearCol) { nearCol.style.display = 'block'; nearCol.className = 'col-md-6'; }
+                        if (farCol) { farCol.style.display = 'block'; farCol.className = 'col-md-6'; }
+                        currentRoleFilter = 'all';
+                    }
+                }
+                drawRallyShotArrow(null);
+                if (rallyParsedData) renderRallyOverlay(rallyParsedData, currentRoleFilter);
+            });
+        });
 
         document.querySelectorAll('.rally-stroke-btn').forEach(btn => {
             const idx = parseInt(btn.getAttribute('data-stroke-index'), 10);
@@ -2243,10 +2417,14 @@
                 : null;
             btn.addEventListener('mouseenter', function() {
                 const s = getStroke();
-                if (s) drawRallyShotArrow(s);
+                if (s) {
+                    drawRallyShotArrow(s);
+                    if (inspectorEl) inspectorEl.textContent = formatInspector(s);
+                }
             });
             btn.addEventListener('mouseleave', function() {
                 drawRallyShotArrow(null);
+                if (inspectorEl) inspectorEl.textContent = defaultInspectorText;
             });
             btn.addEventListener('click', function() {
                 const s = getStroke();

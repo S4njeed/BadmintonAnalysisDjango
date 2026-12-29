@@ -1599,6 +1599,11 @@ class RallyLensMultiStrokeTests(TestCase):
         self.assertIn(b"Rally Stroke Timeline", res.content)
         self.assertIn(b"rally-analysis-json", res.content)
         self.assertIn(b"Strokes: 2", res.content)
+        self.assertIn(b"Near Player", res.content)
+        self.assertIn(b"Far Player", res.content)
+        self.assertIn(b"rallyShotInspector", res.content)
+        self.assertIn(b"data-view=\"near\"", res.content)
+        self.assertIn(b"data-view=\"far\"", res.content)
 
 
 class ExternalWorkerAndProductionTests(TestCase):

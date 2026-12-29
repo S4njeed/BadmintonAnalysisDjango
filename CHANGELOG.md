@@ -10,6 +10,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.13.2] - 2026-12-29
+
+### Changed
+- **Compact Split Near vs. Far Rally Timeline (`views.py`, `analysis_detail.html`):** Replaced the cluttered full-height pill wall and duplicate shot-count badges with a compact scrollable **Split (Near Player | Far Player)** layout aligned to the BWF court map height, interactive `Split` / `Near` / `Far` / `All` view filters (syncing court landing pins by player), a 1-line hover **Shot Inspector**, top-3 zone badges, and cleaner court dots without the tangled single-player polyline overlay on match clips.
+
+---
+
 ## [2.13.1] - 2026-12-29
 
 ### Fixed
