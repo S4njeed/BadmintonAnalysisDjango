@@ -11,6 +11,8 @@ from django.conf import settings
 from django.contrib.auth.models import User  # Import the User model
 from django.utils.translation import gettext_lazy as _
 
+from .services.shot_catalog import SHOT_GROUPS as CATALOG_SHOT_GROUPS, SHOT_TYPES as CATALOG_SHOT_TYPES
+
 ALLOWED_VIDEO_EXTENSIONS = {'mp4', 'mov', 'avi', 'mkv', 'webm'}
 VIDEO_FILE_FIELDS = ('input_video', 'output_video', 'pre_hit_frame', 'hit_frame', 'follow_through_frame')
 
@@ -102,13 +104,9 @@ def safe_delete_unreferenced_file(storage, rel_name: str, exclude_pk=None) -> bo
 class VideoAnalysis(models.Model):
     """Model to store video analysis data."""
     
-    # Shot type choices
-    SHOT_TYPES = [
-        ('smash', 'Smash'),
-        ('clear', 'Clear'),
-        ('drop_shot', 'Drop Shot'),
-        ('game_analysis', 'Game / Match Analysis'),
-    ]
+    # Shot type choices (29 single-shot variations + Game / Match Analysis)
+    SHOT_GROUPS = CATALOG_SHOT_GROUPS
+    SHOT_TYPES = CATALOG_SHOT_TYPES
 
     COURT_REGIONS = [
         ('full', 'Full Court (6.10m x 13.40m)'),
@@ -163,7 +161,7 @@ class VideoAnalysis(models.Model):
     
     # Analysis configuration
     shot_type = models.CharField(
-        max_length=20,
+        max_length=32,
         choices=SHOT_TYPES,
         default='smash',
         verbose_name=_('Shot Type'),

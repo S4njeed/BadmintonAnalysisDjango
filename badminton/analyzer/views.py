@@ -172,6 +172,7 @@ def analysis_detail(request, analysis_id):
         'is_game_analysis': is_game_analysis,
         'rally_stats': rally_stats,
         'rally_shot_breakdown': rally_shot_breakdown,
+        'shot_groups': VideoAnalysis.SHOT_GROUPS,
     }
     return render(request, 'analyzer/analysis_detail.html', context)
 
@@ -199,7 +200,14 @@ def analysis_history(request):
         'rows': rows,
         'page_obj': page_obj,
         'selected_shot': selected_shot,
-        'shot_choices': [('all', 'All')] + list(VideoAnalysis.SHOT_TYPES),
+        'shot_groups': VideoAnalysis.SHOT_GROUPS,
+        'shot_choices': [
+            ('all', 'All'),
+            ('game_analysis', 'Game / Match'),
+            ('smash', 'Smash'),
+            ('clear', 'Clear'),
+            ('drop_shot', 'Drop Shot'),
+        ],
     })
 
 
@@ -1081,7 +1089,14 @@ def progress_dashboard(request):
         'stats': stats,
         'is_rally_view': is_rally_view,
         'selected_shot': selected_shot,
-        'shot_choices': [('all', 'All Shots')] + list(VideoAnalysis.SHOT_TYPES),
+        'shot_groups': VideoAnalysis.SHOT_GROUPS,
+        'shot_choices': [
+            ('all', 'All Shots'),
+            ('game_analysis', 'Game / Match'),
+            ('smash', 'Smash'),
+            ('clear', 'Clear'),
+            ('drop_shot', 'Drop Shot'),
+        ],
     })
 
 

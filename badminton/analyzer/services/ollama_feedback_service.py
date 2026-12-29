@@ -60,20 +60,22 @@ Court Positioning & Coverage: cite court zone distribution and court travel/cove
 Tactical Adjustments: 3 short numbered tactical adjustments (1. ... / 2. ... / 3. ...) strictly matching the tactical diagnoses.
 Practice Drill: 1 focused multi-shuttle or tactical rally-pattern drill with a concrete sequence or rep cue."""
 
-_RALLY_ATTACKING_STROKES = {"smash", "net_kill", "push", "drive"}
-_RALLY_DEFENSIVE_STROKES = {"defensive_lift", "block", "lob"}
+from .shot_catalog import (
+    ATTACKING_STROKES as _RALLY_ATTACKING_STROKES,
+    DEFENSIVE_STROKES as _RALLY_DEFENSIVE_STROKES,
+    SHOT_BENCHMARKS,
+    SHOT_TOLERANCES as _CATALOG_SHOT_TOLERANCES,
+    SMASH_STROKES as _SMASH_STROKES,
+)
 
 
 def is_rally_analysis(analysis_summary: Optional[Dict[str, Any]]) -> bool:
-    """Return True when analysis_summary represents a multi-stroke RallyLens game_analysis clip."""
+    """Return True when analysis_summary represents a multi-stroke game_analysis clip."""
     return isinstance(analysis_summary, dict) and str(analysis_summary.get("shot_type") or "").strip().lower() == "game_analysis"
 
-# Shot phase tolerances matching BadmintonVideoTracker.SHOT_THRESHOLDS
-SHOT_TOLERANCES: Dict[str, Dict[str, float]] = {
-    'smash': {'pre_hit': 12.0, 'hit': 12.0, 'follow_through': 12.0},
-    'clear': {'pre_hit': 12.0, 'hit': 8.0, 'follow_through': 12.0},
-    'drop_shot': {'pre_hit': 12.0, 'hit': 8.0, 'follow_through': 12.0},
-}
+
+# Shot phase tolerances matching the centralized shot catalog
+SHOT_TOLERANCES: Dict[str, Dict[str, float]] = _CATALOG_SHOT_TOLERANCES
 DEFAULT_TOLERANCE = 12.0
 
 _RAW_ARRAY_KEYS = {
@@ -353,6 +355,10 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
             "travel_m": cw.get("footwork_travel_m"),
         }
 
+    shot_key = str(analysis_summary.get("shot_type") or "").strip().lower()
+    if shot_key in SHOT_BENCHMARKS:
+        diagnoses["shot_benchmark"] = SHOT_BENCHMARKS[shot_key].replace(", ", "; ")
+
     # Shuttlecock launch speed & attack angle checks
     sp = analysis_summary.get("shuttle_physics")
     if isinstance(sp, dict):
@@ -365,7 +371,7 @@ def build_biomechanical_diagnoses(analysis_summary: Dict[str, Any]) -> Dict[str,
                 "speed_source": sp.get("speed_source"),
             }
             if (
-                str(analysis_summary.get("shot_type") or "").lower() == "smash"
+                shot_key in _SMASH_STROKES
                 and isinstance(atk_deg, (int, float))
                 and atk_deg < 5.0
             ):

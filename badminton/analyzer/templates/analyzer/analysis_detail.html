@@ -229,10 +229,13 @@
                 <div class="mb-3">
                     <label for="reanalyzeShotType" class="form-label small fw-semibold">Analysis / Shot Mode</label>
                     <select id="reanalyzeShotType" class="form-select form-select-sm">
-                        <option value="smash" {% if analysis.shot_type == 'smash' %}selected{% endif %}>Smash</option>
-                        <option value="clear" {% if analysis.shot_type == 'clear' %}selected{% endif %}>Clear</option>
-                        <option value="drop_shot" {% if analysis.shot_type == 'drop_shot' %}selected{% endif %}>Drop Shot</option>
-                        <option value="game_analysis" {% if analysis.shot_type == 'game_analysis' %}selected{% endif %}>Game / Match Analysis</option>
+                        {% for group_label, choices in shot_groups %}
+                        <optgroup label="{{ group_label }}">
+                            {% for val, label in choices %}
+                            <option value="{{ val }}" {% if analysis.shot_type == val %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </optgroup>
+                        {% endfor %}
                     </select>
                 </div>
                 <div class="mb-3">
@@ -1246,7 +1249,7 @@
                                 <div class="d-flex flex-wrap gap-2" id="rallyStrokeTimeline">
                                     {% for st in analysis.analysis_summary.rally_analysis.strokes %}
                                     <button type="button"
-                                            class="btn btn-sm rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'net_kill' %}btn-outline-danger{% elif st.stroke_type == 'clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}btn-outline-info{% elif st.stroke_type == 'drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'block' %}btn-outline-success{% else %}btn-outline-warning{% endif %}"
+                                            class="btn btn-sm rally-stroke-btn {% if st.stroke_type == 'smash' or st.stroke_type == 'jump_smash' or st.stroke_type == 'half_smash' or st.stroke_type == 'stick_smash' or st.stroke_type == 'backhand_smash' or st.stroke_type == 'net_kill' or st.stroke_type == 'brush_shot' %}btn-outline-danger{% elif st.stroke_type == 'clear' or st.stroke_type == 'attacking_clear' or st.stroke_type == 'backhand_clear' or st.stroke_type == 'around_the_head_clear' or st.stroke_type == 'lift' or st.stroke_type == 'defensive_lift' or st.stroke_type == 'lob' %}btn-outline-info{% elif st.stroke_type == 'drop' or st.stroke_type == 'drop_shot' or st.stroke_type == 'slow_drop' or st.stroke_type == 'sliced_drop' or st.stroke_type == 'backhand_drop' or st.stroke_type == 'net_shot' or st.stroke_type == 'tumbling_net' or st.stroke_type == 'cross_net' or st.stroke_type == 'block' %}btn-outline-success{% else %}btn-outline-warning{% endif %}"
                                             data-timestamp="{{ st.timestamp }}"
                                             data-stroke-index="{{ st.stroke_index }}">
                                         #{{ st.stroke_index }} {{ st.stroke_label|default:st.stroke_type|title }} · {{ st.timestamp|floatformat:2 }}s
@@ -2147,11 +2150,14 @@
             });
 
             const landingColors = {
-                smash: '#ef4444', net_kill: '#dc2626',
-                clear: '#60a5fa', lift: '#a78bfa', defensive_lift: '#818cf8', lob: '#38bdf8',
-                drop: '#22c55e', net_shot: '#10b981', block: '#4ade80',
-                drive: '#facc15', push: '#fbbf24', serve: '#fb923c',
-                net: '#fb923c'
+                smash: '#ef4444', jump_smash: '#dc2626', half_smash: '#f87171', stick_smash: '#e11d48', backhand_smash: '#be123c',
+                net_kill: '#dc2626', brush_shot: '#fb7185',
+                clear: '#60a5fa', attacking_clear: '#3b82f6', backhand_clear: '#2563eb', around_the_head_clear: '#0ea5e9',
+                lift: '#a78bfa', defensive_lift: '#818cf8', lob: '#38bdf8',
+                drop: '#22c55e', drop_shot: '#22c55e', slow_drop: '#16a34a', sliced_drop: '#15803d', backhand_drop: '#4ade80',
+                net: '#10b981', net_shot: '#10b981', tumbling_net: '#059669', cross_net: '#34d399', block: '#4ade80',
+                drive: '#facc15', backhand_drive: '#eab308', push: '#fbbf24',
+                serve: '#fb923c', low_serve: '#fdba74', high_serve: '#f97316', flick_serve: '#fb923c', drive_serve: '#ea580c'
             };
             const landings = rallyData.landing_points || [];
             landings.forEach(lp => {

@@ -29,20 +29,18 @@
                     </div>
                     
                     <div class="mb-4">
-                        <label class="form-label">
+                        <label for="{{ form.shot_type.id_for_label }}" class="form-label">
                             <i class="fas fa-crosshairs me-2"></i>Analysis / Shot Mode
                         </label>
-                        <div class="row">
-                            {% for radio in form.shot_type %}
-                                <div class="col-md-6 mb-2">
-                                    <div class="form-check">
-                                        {{ radio.tag }}
-                                        <label class="form-check-label" for="{{ radio.id_for_label }}">
-                                            {{ radio.choice_label }}
-                                        </label>
-                                    </div>
-                                </div>
-                            {% endfor %}
+                        {{ form.shot_type }}
+                        <div class="d-flex flex-wrap gap-2 mt-2">
+                            <button type="button" class="btn btn-sm btn-outline-dark quick-shot-btn" data-shot="game_analysis">Game / Match Analysis</button>
+                            <button type="button" class="btn btn-sm btn-outline-primary quick-shot-btn" data-shot="smash">Forehand Smash</button>
+                            <button type="button" class="btn btn-sm btn-outline-info quick-shot-btn" data-shot="clear">Overhead Clear</button>
+                            <button type="button" class="btn btn-sm btn-outline-success quick-shot-btn" data-shot="drop_shot">Fast Drop Shot</button>
+                        </div>
+                        <div class="form-text text-muted">
+                            Pick from 29 badminton shot variations grouped by category, or select Game / Match Analysis for full rally tracking.
                         </div>
                         {% if form.shot_type.errors %}
                             <div class="text-danger small">{{ form.shot_type.errors }}</div>
@@ -139,17 +137,28 @@
                                 sync();
                                 toggle.addEventListener('change', sync);
                             }
-                            document.querySelectorAll('input[name="{{ form.shot_type.html_name }}"]').forEach(radio => {
-                                radio.addEventListener('change', () => {
-                                    if (radio.checked && radio.value === 'game_analysis' && toggle) {
-                                        toggle.checked = true;
-                                        toggle.dispatchEvent(new Event('change'));
-                                        if (advCollapse && !advCollapse.classList.contains('show')) {
-                                            advCollapse.classList.add('show');
-                                        }
+                            const shotSelect = document.getElementById('{{ form.shot_type.id_for_label }}');
+                            const syncGameMode = () => {
+                                if (shotSelect && shotSelect.value === 'game_analysis' && toggle) {
+                                    toggle.checked = true;
+                                    toggle.dispatchEvent(new Event('change'));
+                                    if (advCollapse && !advCollapse.classList.contains('show')) {
+                                        advCollapse.classList.add('show');
                                     }
+                                }
+                            };
+                            if (shotSelect) {
+                                shotSelect.addEventListener('change', syncGameMode);
+                                document.querySelectorAll('.quick-shot-btn').forEach(btn => {
+                                    btn.addEventListener('click', () => {
+                                        const val = btn.getAttribute('data-shot');
+                                        if (val) {
+                                            shotSelect.value = val;
+                                            shotSelect.dispatchEvent(new Event('change'));
+                                        }
+                                    });
                                 });
-                            });
+                            }
                         });
                     </script>
                     

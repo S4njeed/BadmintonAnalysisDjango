@@ -75,12 +75,13 @@ class VideoUploadForm(forms.ModelForm):
             'accept': 'video/*',
         })
 
-        # Shot type & dominant hand as radio buttons
-        self.fields['shot_type'].widget = forms.RadioSelect(
-            choices=VideoAnalysis.SHOT_TYPES
+        # Shot type as grouped <optgroup> select (30 modes across 8 families)
+        self.fields['shot_type'].widget = forms.Select(
+            choices=VideoAnalysis.SHOT_GROUPS
         )
-        self.fields['shot_type'].widget.attrs['class'] = 'form-check-input'
+        self.fields['shot_type'].widget.attrs['class'] = 'form-select'
 
+        # Dominant hand as radio buttons
         self.fields['dominant_hand'].widget = forms.RadioSelect(
             choices=VideoAnalysis.DOMINANT_HAND_CHOICES
         )

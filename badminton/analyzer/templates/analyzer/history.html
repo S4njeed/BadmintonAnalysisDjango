@@ -13,12 +13,24 @@
     </p>
 </div>
 
-<div class="d-flex flex-wrap gap-2 mb-3">
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     {% for value, label in shot_choices %}
         <a href="?shot_type={{ value }}" class="btn btn-sm {% if selected_shot == value %}btn-primary{% else %}btn-outline-secondary{% endif %}">
             {{ label }}
         </a>
     {% endfor %}
+    <form method="get" class="d-inline-block ms-auto">
+        <select name="shot_type" class="form-select form-select-sm" style="min-width: 200px;" onchange="this.form.submit()" aria-label="Filter history by shot variation">
+            <option value="all" {% if selected_shot == 'all' %}selected{% endif %}>All Shot Variations...</option>
+            {% for group_label, choices in shot_groups %}
+            <optgroup label="{{ group_label }}">
+                {% for val, label in choices %}
+                <option value="{{ val }}" {% if selected_shot == val %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </optgroup>
+            {% endfor %}
+        </select>
+    </form>
 </div>
 
 <div class="card">

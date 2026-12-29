@@ -1738,24 +1738,59 @@ class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
         self.assertLess(by_role["near"]["y_m"], 13.4)
 
     def test_full_12_shot_rally_classification_and_receiver_foot_depth(self):
+        from analyzer.forms import VideoUploadForm
+        from analyzer.services.shot_catalog import SHOT_THRESHOLDS, SHOT_TYPES
         from analyzer.services.shuttle_trajectory_service import (
             STROKE_TYPE_LABELS,
             classify_rally_stroke,
             detect_rally_strokes,
         )
 
-        self.assertEqual(len(STROKE_TYPE_LABELS), 12)
+        # 29 single-shot variations + Game / Match Analysis = 30 modes
+        self.assertEqual(len(SHOT_TYPES), 30)
+        self.assertGreaterEqual(len(STROKE_TYPE_LABELS), 29)
+        for slug, _label in SHOT_TYPES:
+            if slug != "game_analysis":
+                self.assertIn(slug, SHOT_THRESHOLDS)
+
+        # Serve variations
         self.assertEqual(
-            classify_rally_stroke(0.0, 300.0, origin_depth_m=3.2, target_depth_m=3.0, flight_time_s=0.9, stroke_index=1),
-            "serve",
+            classify_rally_stroke(0.0, 260.0, origin_depth_m=2.1, target_depth_m=2.2, flight_time_s=0.75, stroke_index=1),
+            "low_serve",
         )
         self.assertEqual(
-            classify_rally_stroke(0.0, 720.0, 150.0, origin_depth_m=1.5, target_depth_m=3.0, flight_time_s=0.38),
+            classify_rally_stroke(0.0, 300.0, origin_depth_m=3.2, target_depth_m=3.6, flight_time_s=0.9, stroke_index=1),
+            "flick_serve",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 320.0, origin_depth_m=3.0, target_depth_m=5.0, flight_time_s=1.35, arc_height_px=95.0, stroke_index=1),
+            "high_serve",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 620.0, origin_depth_m=2.2, target_depth_m=3.8, flight_time_s=0.52, arc_height_px=20.0, stroke_index=1),
+            "drive_serve",
+        )
+
+        # Net variations
+        self.assertEqual(
+            classify_rally_stroke(0.0, 720.0, 150.0, origin_depth_m=1.5, target_depth_m=3.0, flight_time_s=0.38, direction="straight"),
             "net_kill",
         )
         self.assertEqual(
-            classify_rally_stroke(0.0, 260.0, origin_depth_m=1.2, target_depth_m=1.4, flight_time_s=0.55),
+            classify_rally_stroke(0.0, 720.0, 150.0, origin_depth_m=1.5, target_depth_m=3.0, flight_time_s=0.38, direction="cross"),
+            "brush_shot",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 260.0, origin_depth_m=1.2, target_depth_m=1.4, flight_time_s=0.60, direction="straight"),
+            "tumbling_net",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 260.0, origin_depth_m=1.2, target_depth_m=2.1, flight_time_s=0.55, direction="straight"),
             "net_shot",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 260.0, origin_depth_m=1.2, target_depth_m=1.9, flight_time_s=0.55, direction="cross"),
+            "cross_net",
         )
         self.assertEqual(
             classify_rally_stroke(0.0, 280.0, origin_depth_m=1.4, target_depth_m=5.0, flight_time_s=0.95, arc_height_px=65.0),
@@ -1765,18 +1800,54 @@ class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
             classify_rally_stroke(0.0, 480.0, origin_depth_m=1.8, target_depth_m=3.5, flight_time_s=0.55),
             "push",
         )
+
+        # Smash, drop & clear variations
+        self.assertEqual(
+            classify_rally_stroke(0.0, 960.0, 240.0, origin_depth_m=5.0, target_depth_m=3.2, flight_time_s=0.40),
+            "jump_smash",
+        )
         self.assertEqual(
             classify_rally_stroke(0.0, 700.0, 180.0, origin_depth_m=5.0, target_depth_m=3.2, flight_time_s=0.50),
             "smash",
         )
         self.assertEqual(
-            classify_rally_stroke(0.0, 260.0, origin_depth_m=5.0, target_depth_m=1.5, flight_time_s=0.70),
-            "drop",
+            classify_rally_stroke(0.0, 620.0, 145.0, origin_depth_m=3.2, target_depth_m=3.0, flight_time_s=0.38),
+            "stick_smash",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 620.0, 145.0, origin_depth_m=3.2, target_depth_m=3.0, flight_time_s=0.50),
+            "half_smash",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 260.0, origin_depth_m=5.0, target_depth_m=1.5, flight_time_s=0.70, direction="straight"),
+            "slow_drop",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 260.0, origin_depth_m=5.0, target_depth_m=2.4, flight_time_s=0.55, direction="straight"),
+            "drop_shot",
+        )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 260.0, origin_depth_m=5.0, target_depth_m=2.1, flight_time_s=0.55, direction="cross"),
+            "sliced_drop",
         )
         self.assertEqual(
             classify_rally_stroke(0.0, 400.0, origin_depth_m=5.0, target_depth_m=5.4, flight_time_s=1.05, arc_height_px=90.0),
             "clear",
         )
+        self.assertEqual(
+            classify_rally_stroke(0.0, 560.0, origin_depth_m=5.0, target_depth_m=5.0, flight_time_s=0.75, arc_height_px=30.0),
+            "attacking_clear",
+        )
+
+        # Upload form accepts new shot variations cleanly (grouped <optgroup> select)
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+        for test_slug in ("jump_smash", "flick_serve", "tumbling_net", "backhand_clear"):
+            form = VideoUploadForm(
+                data={"shot_type": test_slug, "process_interval": 2},
+                files={"input_video": SimpleUploadedFile(f"{test_slug}.mp4", mp4, content_type="video/mp4")},
+            )
+            self.assertTrue(form.is_valid(), f"{test_slug}: {form.errors}")
+            self.assertEqual(form.cleaned_data["shot_type"], test_slug)
         self.assertEqual(
             classify_rally_stroke(0.0, 300.0, origin_depth_m=3.0, target_depth_m=1.6, flight_time_s=0.50, prev_stroke_type="smash"),
             "block",
@@ -1857,7 +1928,7 @@ class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
         rally = detect_rally_strokes(traj, player_tracks=tracks, court_world=cw, fps=25.0, min_gap_sec=0.28)
         self.assertGreaterEqual(rally["stroke_count"], 2)
         s1, s2 = rally["strokes"][0], rally["strokes"][1]
-        self.assertEqual(s1["stroke_type"], "serve")
+        self.assertIn(s1["stroke_type"], ("serve", "low_serve", "high_serve", "flick_serve", "drive_serve"))
         self.assertEqual(s1["player_role"], "far")
         self.assertLess(s1["timestamp"], 1.80)
         self.assertEqual(s2["player_role"], "near")

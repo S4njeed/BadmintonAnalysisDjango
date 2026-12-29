@@ -366,20 +366,9 @@ def compute_launch_metrics(
     }
 
 
-STROKE_TYPE_LABELS: Dict[str, str] = {
-    "serve": "Serve",
-    "smash": "Smash",
-    "drop": "Drop Shot",
-    "clear": "Clear",
-    "net_shot": "Net Shot",
-    "net_kill": "Net Kill",
-    "lift": "Lift",
-    "push": "Push",
-    "drive": "Drive",
-    "block": "Defensive Block",
-    "defensive_lift": "Defensive Lift",
-    "lob": "Recovery Lob",
-}
+from .shot_catalog import SMASH_STROKES, STROKE_TYPE_LABELS as CATALOG_STROKE_TYPE_LABELS
+
+STROKE_TYPE_LABELS: Dict[str, str] = CATALOG_STROKE_TYPE_LABELS
 
 
 def classify_rally_stroke(
@@ -393,17 +382,20 @@ def classify_rally_stroke(
     arc_height_px: Optional[float] = None,
     stroke_index: Optional[int] = None,
     prev_stroke_type: Optional[str] = None,
+    direction: Optional[str] = None,
+    is_opening_serve: bool = False,
 ) -> str:
     """
-    Classify a segmented rally stroke into 12 badminton shot types.
+    Classify a segmented rally stroke across the full badminton shot taxonomy
+    (serves, smashes, clears, drops, net play, drives/pushes, and lifts/defense).
     When court depth & flight-time context are supplied (calibrated broadcast/match
-    view), classification uses origin/target depth from the net, flight time, and
-    trajectory arc height so rear-broadcast perspective does not bias near vs far shots.
-    Falls back to angle+speed rules when uncalibrated.
+    view), classification uses origin/target depth from the net, flight time, arc
+    height, direction, and previous-shot context.
     """
     ang = float(attack_angle_deg)
     spd = float(post_speed_px_s)
     kmh = float(shuttle_speed_kmh) if isinstance(shuttle_speed_kmh, (int, float)) else None
+    dir_norm = str(direction or "").strip().lower()
 
     if origin_depth_m is not None and target_depth_m is not None:
         o_d = float(origin_depth_m)
@@ -411,12 +403,20 @@ def classify_rally_stroke(
         ft = float(flight_time_s) if isinstance(flight_time_s, (int, float)) else None
         arc = float(arc_height_px) if isinstance(arc_height_px, (int, float)) else None
 
-        # Opening serve
-        if stroke_index == 1 and 1.4 <= o_d <= 5.2 and 1.5 <= t_d <= 6.7 and (ft is None or ft >= 0.45):
-            return "serve"
+        # Opening serve variations
+        if is_opening_serve or (stroke_index == 1 and 1.4 <= o_d <= 5.2 and 1.5 <= t_d <= 6.7 and (ft is None or ft >= 0.45)):
+            if t_d <= 2.6:
+                return "low_serve"
+            if (ft is not None and ft <= 0.62) and (arc is None or arc < 35.0):
+                return "drive_serve"
+            if t_d >= 4.2 and ((arc is not None and arc >= 75.0) or (ft is not None and ft >= 1.15)):
+                return "high_serve"
+            if t_d >= 3.2:
+                return "flick_serve"
+            return "low_serve"
 
-        # Defensive returns immediately after opponent's smash
-        if prev_stroke_type == "smash":
+        # Defensive returns immediately after any smash variation
+        if prev_stroke_type in SMASH_STROKES:
             if t_d <= 2.8:
                 return "block"
             if t_d >= 4.0 and ((ft is not None and ft >= 0.72) or (arc is not None and arc >= 45.0)):
@@ -425,8 +425,14 @@ def classify_rally_stroke(
         # Front-court shots (<= 2.5m from net)
         if o_d <= 2.5:
             if t_d <= 4.2 and ((ft is not None and ft <= 0.46) or (kmh is not None and kmh >= 120.0) or spd >= 650.0):
+                if dir_norm == "cross":
+                    return "brush_shot"
                 return "net_kill"
             if t_d <= 2.6:
+                if dir_norm == "cross":
+                    return "cross_net"
+                if t_d <= 1.7 and (ft is not None and ft >= 0.55):
+                    return "tumbling_net"
                 return "net_shot"
             if t_d >= 4.0 and ((ft is not None and ft >= 0.72) or (arc is not None and arc >= 40.0)):
                 return "lift"
@@ -434,13 +440,25 @@ def classify_rally_stroke(
 
         # Rear-court shots (>= 4.2m from net)
         if o_d >= 4.2:
-            if t_d >= 4.2 and ((ft is not None and ft >= 0.78) or (arc is not None and arc >= 50.0)):
-                return "clear"
+            if t_d >= 4.2:
+                if (ft is not None and ft <= 0.85) or (arc is not None and arc < 45.0):
+                    return "attacking_clear"
+                if (ft is not None and ft >= 0.78) or (arc is not None and arc >= 50.0):
+                    return "clear"
+                return "attacking_clear"
             if t_d <= 2.8:
-                return "drop"
+                if dir_norm == "cross":
+                    return "sliced_drop"
+                if t_d <= 2.0 and (ft is None or ft >= 0.65):
+                    return "slow_drop"
+                return "drop_shot"
+            if (kmh is not None and kmh >= 210.0) or (spd >= 900.0 and ft is not None and ft <= 0.48):
+                return "jump_smash"
             if (ft is not None and ft <= 0.62) or (kmh is not None and kmh >= 135.0) or spd >= 600.0:
                 return "smash"
-            return "clear" if t_d >= 4.0 else "drop"
+            if t_d >= 3.0 and t_d < 4.2:
+                return "half_smash"
+            return "clear" if t_d >= 4.0 else "drop_shot"
 
         # Mid-court shots (2.5m - 4.2m from net)
         if (
@@ -449,9 +467,15 @@ def classify_rally_stroke(
             and (arc is None or arc < 50.0)
             and ((kmh is not None and kmh >= 130.0) or spd >= 580.0)
         ):
-            return "smash"
+            if ft is not None and ft <= 0.42:
+                return "stick_smash"
+            if kmh is not None and kmh >= 180.0:
+                return "smash"
+            return "half_smash"
         if t_d <= 2.5:
-            return "drop"
+            if dir_norm == "cross":
+                return "sliced_drop"
+            return "drop_shot"
         if t_d >= 4.2 and ((ft is not None and ft >= 0.78) or (arc is not None and arc >= 50.0)):
             return "lob"
         if (ft is not None and ft <= 0.60) or spd >= 460.0:
@@ -459,6 +483,8 @@ def classify_rally_stroke(
         return "push"
 
     # Uncalibrated fallback (angle + speed)
+    if is_opening_serve:
+        return "low_serve" if spd < 380.0 else "flick_serve"
     if ang >= 14.0 and ((kmh is not None and kmh >= 135.0) or spd >= 550.0):
         return "smash"
     if ang >= 4.0:
@@ -960,20 +986,19 @@ def detect_rally_strokes(
             except Exception:
                 kmh = None
 
-        if item.get("is_opening_serve"):
-            s_type = "serve"
-        else:
-            s_type = classify_rally_stroke(
-                item["attack_angle_deg"],
-                item["post_speed_px_s"],
-                kmh,
-                origin_depth_m=origin_depth_m,
-                target_depth_m=target_depth_m,
-                flight_time_s=flight_time_s,
-                arc_height_px=arc_height_px,
-                stroke_index=i,
-                prev_stroke_type=prev_stroke_type,
-            )
+        s_type = classify_rally_stroke(
+            item["attack_angle_deg"],
+            item["post_speed_px_s"],
+            kmh,
+            origin_depth_m=origin_depth_m,
+            target_depth_m=target_depth_m,
+            flight_time_s=flight_time_s,
+            arc_height_px=arc_height_px,
+            stroke_index=i,
+            prev_stroke_type=prev_stroke_type,
+            direction=direction,
+            is_opening_serve=bool(item.get("is_opening_serve")),
+        )
         s_label = STROKE_TYPE_LABELS.get(s_type, s_type.replace("_", " ").title())
         type_counts[s_type] = type_counts.get(s_type, 0) + 1
         prev_stroke_type = s_type

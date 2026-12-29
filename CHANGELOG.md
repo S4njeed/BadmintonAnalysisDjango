@@ -10,6 +10,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.13.0] - 2026-12-29
+
+### Added
+- **Full 30-mode badminton shot catalog (`shot_catalog.py`, `models.py`, `0008_alter_videoanalysis_shot_type`):** Added 29 single-shot variations across 7 tactical families (**Serves**, **Smashes**, **Clears**, **Drop Shots**, **Net Play**, **Drives & Pushes**, **Lifts & Defense**) plus **Game / Match Analysis**, with dedicated biomechanical phase targets (`SHOT_THRESHOLDS`), AI tolerances (`SHOT_TOLERANCES`), reference cues (`SHOT_BENCHMARKS`), and attacking/defensive classifications.
+- **Grouped upload, re-analyze & filter selectors (`forms.py`, `upload.html`, `analysis_detail.html`, `progress.html`, `history.html`, `index.html`):** Upgraded Analysis / Shot Mode on Upload, Re-Analyze, Progress, and History to grouped `<optgroup>` dropdowns with quick-pick buttons for the 4 core modes.
+- **Expanded rally stroke classifier (`shuttle_trajectory_service.py`):** Distinguishes serve variations (`low_serve`, `high_serve`, `flick_serve`, `drive_serve`), smash variations (`jump_smash`, `smash`, `half_smash`, `stick_smash`), clears (`clear`, `attacking_clear`), drops (`drop_shot`, `slow_drop`, `sliced_drop`), and net shots (`net_shot`, `tumbling_net`, `cross_net`, `net_kill`, `brush_shot`) using direction, depth, flight time, and arc height.
+
+---
+
 ## [2.12.0] - 2026-12-29
 
 ### Added

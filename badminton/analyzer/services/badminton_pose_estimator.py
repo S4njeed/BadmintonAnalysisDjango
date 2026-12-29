@@ -23,6 +23,7 @@ from .shuttle_trajectory_service import (
     detect_rally_strokes,
     filter_and_smooth_trajectory,
 )
+from .shot_catalog import SHOT_THRESHOLDS as CATALOG_SHOT_THRESHOLDS
 from .tracknet_service import TrackNetV6Tracker
 
 
@@ -453,23 +454,8 @@ class BadmintonVideoTracker:
 
     # Capture angle thresholds for different shot phases (widened for real-world swings;
     # ideal target numbers remain unchanged for AI coaching comparison)
-    SHOT_THRESHOLDS = {
-        'smash': {
-            'pre_hit': {'grip': 90, 'shoulder': 45, 'tolerance': 25},
-            'hit': {'grip': 165, 'shoulder': 105, 'tolerance': 25},
-            'follow_through': {'grip': 150, 'shoulder': 70, 'tolerance': 25}
-        },
-        'clear': {
-            'pre_hit': {'grip': 150, 'shoulder': 60, 'tolerance': 25},
-            'hit': {'grip': 170, 'shoulder': 70, 'tolerance': 20},
-            'follow_through': {'grip': 140, 'shoulder': 50, 'tolerance': 25}
-        },
-        'drop_shot': {
-            'pre_hit': {'grip': 95, 'shoulder': 35, 'tolerance': 25},
-            'hit': {'grip': 105, 'shoulder': 45, 'tolerance': 20},
-            'follow_through': {'grip': 85, 'shoulder': 25, 'tolerance': 25}
-        }
-    }
+    # Centralized biomechanical targets across all 29 single-shot variations
+    SHOT_THRESHOLDS = CATALOG_SHOT_THRESHOLDS
 
     def __init__(
         self,
@@ -552,9 +538,9 @@ class BadmintonVideoTracker:
             'follow_through': None
         }
 
-        # Cache for thresholds to avoid repeated lookups (game_analysis uses smash reference thresholds)
+        # Cache for thresholds to avoid repeated lookups (game_analysis or unknown falls back to smash)
         thresh_key = 'smash' if target_shot_type == 'game_analysis' else target_shot_type
-        self._thresholds_cache = self.SHOT_THRESHOLDS.get(thresh_key, {})
+        self._thresholds_cache = self.SHOT_THRESHOLDS.get(thresh_key, self.SHOT_THRESHOLDS['smash'])
 
         # Modified: Store all detections for each phase
         self.phase_detections = {
@@ -1845,7 +1831,7 @@ class BadmintonVideoTracker:
             ideal_shoulder_angles = {}
             shoulder_differences = {}
             thresh_key = 'smash' if self.target_shot_type == 'game_analysis' else self.target_shot_type
-            shot_thresholds = self.SHOT_THRESHOLDS.get(thresh_key, {})
+            shot_thresholds = self.SHOT_THRESHOLDS.get(thresh_key, self.SHOT_THRESHOLDS['smash'])
 
             for phase, data in self.key_frames.items():
                 calculated_angle = None
