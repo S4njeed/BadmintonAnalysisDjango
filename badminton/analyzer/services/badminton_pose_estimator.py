@@ -1932,7 +1932,7 @@ class BadmintonVideoTracker:
                 'shot_type': self.target_shot_type,
                 'dominant_hand': self.dominant_hand,
                 'dominant_hand_requested': self.requested_dominant_hand,
-                'pose_backend': 'InstantHMR v1.1 + RF-DETR Nano' if self._used_instanthmr_frames > 0 else 'RF-DETR Nano (person)',
+                'pose_backend': '3D Biomechanics' if self._used_instanthmr_frames > 0 else '2D Pose',
                 'key_frames': serializable_key_frames,
                 'timing': timing_data,
                 'angles': calculated_angles, # Add calculated angles

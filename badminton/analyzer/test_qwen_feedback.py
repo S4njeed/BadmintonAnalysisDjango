@@ -223,9 +223,9 @@ class Qwen35CoachingTests(SimpleTestCase):
     def test_analysis_detail_template_clean_and_single_panel(self):
         template = get_template("analyzer/analysis_detail.html")
         source = template.template.source
-        self.assertNotIn("Gemini", source)
-        self.assertNotIn("analysis_data", source)
-        self.assertIn("Qwen3.5-4B Vision (Local)", source)
+        self.assertIn("AI Coaching Engine", source)
+        for forbidden in ("Gemini", "analysis_data", "Qwen", "InstantHMR", "TrackNet", "RF-DETR", "llama-server", "RallyLens", "Django"):
+            self.assertNotIn(forbidden, source)
         self.assertEqual(source.count("toggleCalibrationBtn"), 2)  # 1 button id + 1 JS getElementById
 
     def test_parse_coaching_feedback_structured_and_fallback(self):

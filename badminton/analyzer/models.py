@@ -107,7 +107,7 @@ class VideoAnalysis(models.Model):
         ('smash', 'Smash'),
         ('clear', 'Clear'),
         ('drop_shot', 'Drop Shot'),
-        ('game_analysis', 'Game / Match Analysis (RallyLens)'),
+        ('game_analysis', 'Game / Match Analysis'),
     ]
 
     COURT_REGIONS = [

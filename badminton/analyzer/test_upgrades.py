@@ -392,9 +392,9 @@ class MultimodalAndPreAnalysisTests(TestCase):
         )
         res_hidden = self.client.get(reverse("analyzer:analysis_detail", args=[shot_only.id]))
         self.assertEqual(res_hidden.status_code, 200)
-        self.assertNotIn(b"RallyLens Court &amp; Spatial Analytics", res_hidden.content)
+        self.assertNotIn(b"Court &amp; Spatial Match Analytics", res_hidden.content)
 
-        # Game analysis mode -> shows RallyLens panel + interactive calibration canvas
+        # Game analysis mode -> shows court analytics panel + interactive calibration canvas
         game_obj = VideoAnalysis.objects.create(
             user=user,
             input_video=SimpleUploadedFile("game.mp4", b"fake-mp4-bytes", content_type="video/mp4"),
@@ -410,7 +410,7 @@ class MultimodalAndPreAnalysisTests(TestCase):
         )
         res_shown = self.client.get(reverse("analyzer:analysis_detail", args=[game_obj.id]))
         self.assertEqual(res_shown.status_code, 200)
-        self.assertIn(b"RallyLens Court &amp; Spatial Analytics", res_shown.content)
+        self.assertIn(b"Court &amp; Spatial Match Analytics", res_shown.content)
         self.assertIn(b"calibrationCanvas", res_shown.content)
 
         # Save partial-court calibration -> validates, computes full 6.10x13.40 world, returns extrapolated_lines
@@ -1362,7 +1362,7 @@ class AdminUiAndReportToolsTests(TestCase):
         home_res = self.client.get(reverse("analyzer:home"))
         self.assertEqual(home_res.status_code, 200)
         self.assertNotIn(b"most recent analyses of the website", home_res.content)
-        self.assertIn(b"RallyLens", home_res.content)
+        self.assertIn(b"Game / Match Analysis", home_res.content)
         self.assertIn(b"Progress Trends", home_res.content)
         self.assertIn(b"Compare Sessions", home_res.content)
 
@@ -1751,3 +1751,48 @@ class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
         self.assertIn("target_depth_band", first)
         self.assertIsNotNone(first["landing_point"])
         self.assertAlmostEqual(first["landing_point"]["y_m"], 2.15, delta=0.1)
+
+    def test_detect_rally_strokes_anchors_opening_serve_bridges_gaps_and_skips_apex(self):
+        from analyzer.services.shuttle_trajectory_service import detect_rally_strokes
+
+        pts = [[638.5, 515.5], [1279.1, 517.8], [1558.0, 1022.1], [361.9, 1018.7]]
+        cw = CourtWorld3D(pts, (1080, 1920), court_region="full")
+        traj = [
+            # Initial flight moving down toward near player (after far player served)
+            {"frame_idx": 45, "timestamp": 1.80, "x": 1037.0, "y": 471.0, "vx": 0.0, "vy": 260.0, "speed_px_s": 260.0},
+            {"frame_idx": 47, "timestamp": 1.88, "x": 1039.0, "y": 495.0, "vx": 0.0, "vy": 300.0, "speed_px_s": 300.0},
+            {"frame_idx": 49, "timestamp": 1.96, "x": 1042.0, "y": 527.0, "vx": 0.0, "vy": 400.0, "speed_px_s": 400.0},
+            # Occlusion gap 1.96s -> 2.32s (dt = 0.36s) where near player returns upward
+            {"frame_idx": 58, "timestamp": 2.32, "x": 954.0, "y": 259.0, "vx": -180.0, "vy": -900.0, "speed_px_s": 918.0},
+            {"frame_idx": 59, "timestamp": 2.36, "x": 943.0, "y": 218.0, "vx": -250.0, "vy": -950.0, "speed_px_s": 982.0},
+            {"frame_idx": 61, "timestamp": 2.44, "x": 926.0, "y": 150.0, "vx": -200.0, "vy": -850.0, "speed_px_s": 873.0},
+            # High mid-air gravity apex (far above both players, upward->downward, low speed ratio)
+            {"frame_idx": 70, "timestamp": 2.80, "x": 910.0, "y": 140.0, "vx": 0.0, "vy": -150.0, "speed_px_s": 150.0},
+            {"frame_idx": 75, "timestamp": 3.00, "x": 900.0, "y": 110.0, "vx": 0.0, "vy": 0.0, "speed_px_s": 0.0},
+            {"frame_idx": 80, "timestamp": 3.20, "x": 890.0, "y": 145.0, "vx": 0.0, "vy": 155.0, "speed_px_s": 155.0},
+        ]
+        tracks = [
+            {"frame_idx": 45, "players": [
+                {"role": "far", "bbox": [900, 440, 990, 590], "x_m": 2.9, "y_m": 2.6},
+                {"role": "near", "bbox": [960, 620, 1110, 880], "x_m": 3.6, "y_m": 10.2},
+            ]},
+            {"frame_idx": 58, "players": [
+                {"role": "far", "bbox": [900, 440, 990, 590], "x_m": 2.9, "y_m": 2.6},
+                {"role": "near", "bbox": [960, 620, 1110, 880], "x_m": 3.6, "y_m": 10.2},
+            ]},
+            {"frame_idx": 75, "players": [
+                {"role": "far", "bbox": [900, 440, 990, 590], "x_m": 2.9, "y_m": 2.6},
+                {"role": "near", "bbox": [960, 620, 1110, 880], "x_m": 3.6, "y_m": 10.2},
+            ]},
+        ]
+        rally = detect_rally_strokes(traj, player_tracks=tracks, court_world=cw, fps=25.0, min_gap_sec=0.28)
+        self.assertGreaterEqual(rally["stroke_count"], 2)
+        s1, s2 = rally["strokes"][0], rally["strokes"][1]
+        self.assertEqual(s1["stroke_type"], "serve")
+        self.assertEqual(s1["player_role"], "far")
+        self.assertLess(s1["timestamp"], 1.80)
+        self.assertEqual(s2["player_role"], "near")
+        self.assertGreaterEqual(s2["timestamp"], 1.96)
+        self.assertLessEqual(s2["timestamp"], 2.32)
+        # No false mid-air apex stroke around t=2.90..3.10s
+        self.assertFalse(any(2.90 <= st["timestamp"] <= 3.10 for st in rally["strokes"]))

@@ -183,3 +183,55 @@ class SecurityHardeningTests(TestCase):
         cmd = build_llama_server_command("model.gguf", api_key="test-secret-key")
         self.assertEqual(cmd[cmd.index("--host") + 1], "127.0.0.1")
         self.assertEqual(cmd[cmd.index("--api-key") + 1], "test-secret-key")
+
+    def test_no_technology_fingerprinting_in_user_responses(self):
+        # Seed a legacy summary containing an internal pose_backend string to ensure templates/exports hide it
+        self.analysis.shot_type = "game_analysis"
+        self.analysis.analysis_summary = {
+            "status": "complete",
+            "shot_type": "game_analysis",
+            "pose_backend": "InstantHMR v1.1 + RF-DETR Nano",
+            "ai_feedback": "Overall Assessment: Good tempo.\nTactical Adjustments:\n1. Push deeper.\nPractice Drill: Cross-court rally.",
+            "ai_feedback_status": "ready",
+            "court_world_3d": {"enabled": True, "dominant_zone": "Midcourt Center"},
+            "rally_analysis": {
+                "stroke_count": 2,
+                "rally_duration_s": 2.4,
+                "players_detected": 2,
+                "stroke_type_counts": {"serve": 1, "clear": 1},
+                "strokes": [],
+            },
+        }
+        self.analysis.save()
+
+        self.client.force_login(self.alice)
+        urls = [
+            reverse("analyzer:home"),
+            reverse("analyzer:upload_video"),
+            reverse("analyzer:analysis_detail", args=[self.analysis.id]),
+            reverse("analyzer:export_report", args=[self.analysis.id]) + "?format=print",
+            reverse("analyzer:export_report", args=[self.analysis.id]) + "?format=json",
+        ]
+        forbidden = (
+            "django",
+            "qwen",
+            "llama-server",
+            "mmproj",
+            "instanthmr",
+            "tracknet",
+            "rf-detr",
+            "yolo",
+            "rallylens",
+            "opencv",
+            "pytorch",
+            "onnx",
+            "gemini",
+            "ollama",
+            "cv technology",
+        )
+        for url in urls:
+            resp = self.client.get(url)
+            self.assertEqual(resp.status_code, 200, url)
+            body_low = resp.content.decode("utf-8", errors="ignore").lower()
+            for token in forbidden:
+                self.assertNotIn(token, body_low, f"Leaked '{token}' in {url}")

@@ -10,6 +10,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.11.0] - 2026-12-29
+
+### Security
+- **Anti-fingerprinting cleanup (`templates/`, `models.py`, `views.py`, `badminton_pose_estimator.py`, `ollama_feedback_service.py`):** Removed all user-facing framework, model, and CV-library disclosures (`Django`, `Qwen`, `llama-server`, `mmproj`, `InstantHMR`, `TrackNet`, `RF-DETR`, `RallyLens`, `CV Technology`) from HTML UI, HTML comments, `VideoAnalysis.SHOT_TYPES` (`0007_alter_videoanalysis_shot_type`), JSON/print exports, stored `pose_backend` labels, and AI coaching prompts.
+
+### Fixed
+- **Rally stroke timestamps & opening serve anchoring (`shuttle_trajectory_service.py`):**
+  - Added occlusion-bridging reversal detection (Pass 2, `0.14s < dt <= 0.65s`) using 1D ray intersection to recover contacts hidden during brief shuttle dropouts.
+  - Added gravity-apex rejection when upward-to-downward peaks occur high above both tracked players (`> 230px` away, low speed ratio).
+  - Added opening serve anchoring to prepend the initial serve release before the first tracked flight segment instead of mislabeling a later reversal at ~4.3s as Stroke #1.
+- **Tests:** Added `test_no_technology_fingerprinting_in_user_responses` (`test_security.py`) and `test_detect_rally_strokes_anchors_opening_serve_bridges_gaps_and_skips_apex` (`test_upgrades.py`), and updated template checks (`90 / 90` tests passing).
+
+---
+
 ## [2.10.2] - 2026-12-29
 
 ### Added

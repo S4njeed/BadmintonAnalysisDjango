@@ -75,7 +75,7 @@
                 Date: {{ analysis.created_at|date:"F d, Y, g:i a" }} &nbsp;|&nbsp;
                 Mode: {{ analysis.get_shot_type_display }} &nbsp;|&nbsp;
                 Hand: {{ dominant_hand|title }}-Handed
-                {% if summary.pose_backend %}&nbsp;|&nbsp; Engine: {{ summary.pose_backend }}{% endif %}
+                {% if hit_footwork or summary.footwork_3d %}&nbsp;|&nbsp; 3D Analysis{% endif %}
             </div>
         </div>
         <button class="print-btn no-print" onclick="window.print()">Print / Save as PDF</button>

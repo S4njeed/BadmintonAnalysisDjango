@@ -3,7 +3,7 @@
 {% block title %}Analysis #{{ analysis.id }} - Smart Badminton Coach{% endblock %}
 
 {% block extra_css %}
-<!-- Plyr.js CSS (jsDelivr avoids stale cdn.plyr.io opaque cache collision) -->
+<!-- Video Player CSS -->
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/plyr@3.7.8/dist/plyr.css" integrity="sha384-FDFJN4eDoTbFzL8KHLAOmtAicPaFc44D0JrdAwgO91ZDgGmAHrcpMWLCwTxBSVI7" crossorigin="anonymous" referrerpolicy="no-referrer">
 <style>
     .plyr {
@@ -193,7 +193,7 @@
             </span>
             {% if analysis.analysis_summary.pose_backend %}
                 <span class="mx-2">|</span>
-                <span class="badge bg-success">{{ analysis.analysis_summary.pose_backend }}</span>
+                <span class="badge bg-success">{% if hit_footwork or analysis.analysis_summary.footwork_3d %}3D Pose Engine{% else %}2D Pose Engine{% endif %}</span>
             {% endif %}
         </div>
     </div>
@@ -232,7 +232,7 @@
                         <option value="smash" {% if analysis.shot_type == 'smash' %}selected{% endif %}>Smash</option>
                         <option value="clear" {% if analysis.shot_type == 'clear' %}selected{% endif %}>Clear</option>
                         <option value="drop_shot" {% if analysis.shot_type == 'drop_shot' %}selected{% endif %}>Drop Shot</option>
-                        <option value="game_analysis" {% if analysis.shot_type == 'game_analysis' %}selected{% endif %}>Game / Match Analysis (RallyLens)</option>
+                        <option value="game_analysis" {% if analysis.shot_type == 'game_analysis' %}selected{% endif %}>Game / Match Analysis</option>
                     </select>
                 </div>
                 <div class="mb-3">
@@ -351,7 +351,7 @@
                     <div class="kpi-tile">
                         <div class="kpi-label">Shot &amp; Pose Engine</div>
                         <div class="kpi-value">{{ analysis.get_shot_type_display }}</div>
-                        <div class="small text-muted">{{ analysis.analysis_summary.pose_backend|default:"InstantHMR v1.1 + RF-DETR" }}</div>
+                        <div class="small text-muted">{% if hit_footwork or analysis.analysis_summary.footwork_3d %}3D Pose &amp; Motion Tracking{% else %}Motion &amp; Shuttle Tracking{% endif %}</div>
                     </div>
                 </div>
                 <div class="col-6 col-lg-3">
@@ -615,7 +615,7 @@
             <div class="card dashboard-card mb-3">
                 <div class="card-header py-2 d-flex justify-content-between align-items-center">
                     <h3 class="h6 mb-0"><i class="fas fa-running me-2"></i>3D Footwork &amp; Biomechanics</h3>
-                    <span class="badge bg-info text-dark">InstantHMR v1.1</span>
+                    <span class="badge bg-info text-dark">3D Biomechanics</span>
                 </div>
                 <div class="card-body p-3">
                     <div class="row g-2">
@@ -733,7 +733,7 @@
                     <h3 class="h6 mb-0"><i class="fas fa-brain me-2"></i>AI Coaching Breakdown</h3>
                     <div class="d-flex align-items-center gap-2">
                         <span id="aiFeedbackBadge" class="badge {% if analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}bg-warning text-dark{% elif analysis.analysis_summary.ai_feedback %}bg-light text-dark{% else %}bg-secondary{% endif %}">
-                            {% if analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}Generating...{% elif analysis.analysis_summary.ai_feedback %}{% if parsed_feedback.mode == 'rally' or analysis.shot_type == 'game_analysis' %}Qwen3.5-4B · RallyLens{% else %}Qwen3.5-4B Vision{% endif %}{% else %}Unavailable{% endif %}
+                            {% if analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}Generating...{% elif analysis.analysis_summary.ai_feedback %}{% if parsed_feedback.mode == 'rally' or analysis.shot_type == 'game_analysis' %}Match Tactical Coach{% else %}AI Vision Coach{% endif %}{% else %}Unavailable{% endif %}
                         </span>
                         <button type="button" id="regenerateFeedbackBtn" class="btn btn-sm btn-outline-light py-0 px-2" title="Regenerate AI coaching feedback">
                             <i class="fas fa-redo me-1"></i>Regenerate AI
@@ -743,7 +743,7 @@
                 {% if analysis.analysis_summary.ai_feedback_status == 'pending' and not analysis.analysis_summary.ai_feedback %}
                 <div class="card-body p-4 text-center" id="aiFeedbackBody">
                     <div class="spinner-border text-primary mb-2" role="status" aria-hidden="true"></div>
-                    <div class="small text-muted">Video and biomechanical metrics are ready. Generating local Qwen3.5-4B Vision coaching feedback...</div>
+                    <div class="small text-muted">Video and biomechanical metrics are ready. Generating AI coaching feedback...</div>
                 </div>
                 {% elif analysis.analysis_summary.ai_feedback %}
                 <div class="card-body p-3" id="aiFeedbackBody">
@@ -813,7 +813,7 @@
                 </div>
                 {% else %}
                 <div class="card-body p-3" id="aiFeedbackBody">
-                    <p class="mb-0 text-muted small">No AI coaching feedback generated yet. Click <strong>Regenerate AI</strong> to run local Qwen3.5-4B Vision.</p>
+                    <p class="mb-0 text-muted small">No AI coaching feedback generated yet. Click <strong>Regenerate AI</strong> to generate feedback.</p>
                 </div>
                 {% endif %}
             </div>
@@ -858,7 +858,7 @@
                     body.className = 'card-body p-3';
                     if (badge) {
                         badge.className = 'badge bg-light text-dark';
-                        badge.textContent = isRally ? 'Qwen3.5-4B · RallyLens' : 'Qwen3.5-4B Vision';
+                        badge.textContent = isRally ? 'Match Tactical Coach' : 'AI Vision Coach';
                     }
                     if (regenBtn) regenBtn.disabled = false;
                     if (!pf || !pf.is_structured) {
@@ -963,7 +963,7 @@
                     regenBtn.addEventListener('click', function() {
                         if (pollTimer) clearTimeout(pollTimer);
                         attempts = 0;
-                        showSpinner('Regenerating local Qwen3.5-4B Vision coaching feedback...');
+                        showSpinner('Regenerating AI coaching feedback...');
                         fetch(regenUrl, {
                             method: 'POST',
                             credentials: 'same-origin',
@@ -993,14 +993,14 @@
         </script>
         {% endif %}
         {% if analysis.shot_type == 'game_analysis' or analysis.enable_3d_court_world or analysis.analysis_summary.court_world_3d %}
-        <!-- RallyLens-Inspired Post-Match Court & Interactive Partial-Court Calibration Panel -->
+        <!-- Post-Match Court & Interactive Partial-Court Calibration Panel -->
         <div class="col-12">
             <div class="card border-0 shadow-sm mb-4" style="background: #0f172a; color: #f8fafc;">
                 <div class="card-header d-flex justify-content-between align-items-center" style="background: #1e293b; border-bottom: 1px solid #334155;">
                     <div>
                         <h3 class="h5 mb-0 text-white">
                             <i class="fas fa-chess-board me-2 text-info"></i>
-                            RallyLens Court &amp; Spatial Analytics
+                            Court &amp; Spatial Match Analytics
                         </h3>
                         <small class="text-secondary">Top-down BWF court projection, partial-court net extrapolation &amp; 4-point calibration</small>
                     </div>
@@ -1084,15 +1084,15 @@
                                 <div class="col-sm-6">
                                     <div class="p-3 rounded" style="background: #1e293b;">
                                         <div class="small text-secondary">Shuttle Tracker</div>
-                                        <div class="h5 mb-0 text-info">TrackNetV6 / RF-DETR Nano</div>
-                                        <small class="text-secondary">Motion-gated shuttle tracker</small>
+                                        <div class="h5 mb-0 text-info">High-Speed Shuttle Tracking</div>
+                                        <small class="text-secondary">Motion-gated trajectory engine</small>
                                     </div>
                                 </div>
                                 <div class="col-sm-6">
                                     <div class="p-3 rounded" style="background: #1e293b;">
                                         <div class="small text-secondary">Coaching Engine</div>
-                                        <div class="h5 mb-0 text-success">Qwen3.5-4B Vision (Local)</div>
-                                        <small class="text-secondary">llama-server + mmproj · {{ analysis.analysis_summary.pose_backend|default:"InstantHMR v1.1 + RF-DETR" }}</small>
+                                        <div class="h5 mb-0 text-success">AI Coaching Engine</div>
+                                        <small class="text-secondary">Multimodal tactical &amp; biomechanical analysis</small>
                                     </div>
                                 </div>
                             </div>
@@ -1323,7 +1323,7 @@
 
 {% if analysis.is_analyzed and analysis.output_video %}
 {% if overlay_telemetry %}{{ overlay_telemetry|json_script:"overlay-telemetry-json" }}{% endif %}
-<!-- Plyr.js (jsDelivr avoids stale cdn.plyr.io opaque cache collision) -->
+<!-- Video Player JS -->
 <script src="https://cdn.jsdelivr.net/npm/plyr@3.7.8/dist/plyr.polyfilled.min.js" integrity="sha384-uY96dzfvuqboyf1ttjj7NhH+Cgg8l9LT4a93HAQjtze7QeH8tVy2IfAWpb/CW9yQ" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
     document.addEventListener('DOMContentLoaded', function() {

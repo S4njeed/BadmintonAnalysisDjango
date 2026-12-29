@@ -518,6 +518,58 @@ def _lookup_player_court_pos(
     return best_pos
 
 
+def _min_player_reach_distance(
+    sx: float,
+    sy: float,
+    frame_idx: int,
+    player_tracks: Optional[Sequence[Dict[str, Any]]],
+    max_frame_gap: int = 35,
+) -> Optional[float]:
+    """Return minimum pixel distance from (sx, sy) to any player's overhead reach box, or None if no tracks."""
+    if not player_tracks:
+        return None
+    best: Optional[float] = None
+    for rec in player_tracks:
+        f_gap = abs(int(rec.get("frame_idx", -999999)) - int(frame_idx))
+        if f_gap > max_frame_gap:
+            continue
+        for p in rec.get("players") or []:
+            box = p.get("bbox")
+            role = p.get("role") or "unknown"
+            if not box or len(box) < 4 or role not in ("near", "far"):
+                continue
+            x1, y1, x2, y2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+            bh = max(20.0, y2 - y1)
+            cx = 0.5 * (x1 + x2)
+            clamped_y = min(y2, max(y1 - 0.35 * bh, float(sy)))
+            dist = math.hypot(float(sx) - cx, float(sy) - clamped_y)
+            if best is None or dist < best:
+                best = dist
+    return best
+
+
+def _lookup_player_box(
+    frame_idx: int,
+    role: str,
+    player_tracks: Optional[Sequence[Dict[str, Any]]],
+    max_frame_gap: int = 45,
+) -> Optional[List[float]]:
+    """Return [x1, y1, x2, y2] bbox for the requested player role nearest to frame_idx."""
+    if not player_tracks or role not in ("near", "far"):
+        return None
+    best_box: Optional[List[float]] = None
+    best_gap = max_frame_gap + 1
+    for rec in player_tracks:
+        gap = abs(int(rec.get("frame_idx", -999999)) - int(frame_idx))
+        if gap > max_frame_gap or gap >= best_gap:
+            continue
+        for p in rec.get("players") or []:
+            if p.get("role") == role and p.get("bbox") and len(p["bbox"]) >= 4:
+                best_box = [float(v) for v in p["bbox"][:4]]
+                best_gap = gap
+    return best_box
+
+
 def _match_player_role_for_stroke(
     sx: float,
     sy: float,
@@ -614,9 +666,11 @@ def detect_rally_strokes(
         return empty
 
     eff_fps = max(1.0, float(fps))
-    window_sec = 0.14
+    max_gap = max(12, int(round(0.9 * eff_fps)))
+    window_sec = 0.18
     candidates: List[Dict[str, Any]] = []
 
+    # Pass 1: Continuous trajectory reversals
     for idx in range(1, len(smoothed_traj) - 1):
         cand = smoothed_traj[idx]
         t_c = float(cand["timestamp"])
@@ -648,6 +702,18 @@ def detect_rally_strokes(
         if dir_change_deg < 28.0 and speed_ratio < 1.75:
             continue
 
+        # Gravity-apex guard: reject parabolic upward->downward peaks far above both players
+        if player_tracks and float(v_in[1]) < -50.0 and float(v_out[1]) > 50.0 and speed_ratio < 1.35:
+            min_dist = _min_player_reach_distance(
+                float(cand["x"]),
+                float(cand["y"]),
+                int(cand["frame_idx"]),
+                player_tracks,
+                max_frame_gap=max_gap,
+            )
+            if min_dist is not None and min_dist > 230.0:
+                continue
+
         score = (dir_change_deg / 180.0) * 0.70 + min(2.0, max(0.0, speed_ratio - 1.0)) * 0.30
         attack_angle_deg = math.degrees(math.atan2(float(v_out[1]), max(1e-3, abs(float(v_out[0])))))
         candidates.append({
@@ -662,6 +728,82 @@ def detect_rally_strokes(
             "score": float(score),
         })
 
+    # Pass 2: Occlusion-bridged reversals across brief tracking dropouts (0.14s < dt <= 0.65s)
+    for idx in range(1, len(smoothed_traj) - 2):
+        p_a = smoothed_traj[idx]
+        p_b = smoothed_traj[idx + 1]
+        t_a = float(p_a["timestamp"])
+        t_b = float(p_b["timestamp"])
+        dt_gap = t_b - t_a
+        if not (0.14 < dt_gap <= 0.65):
+            continue
+
+        in_seg = [p for p in smoothed_traj[: idx + 1] if 0.0 <= (t_a - float(p["timestamp"])) <= 0.30]
+        out_seg = [p for p in smoothed_traj[idx + 1 :] if 0.0 <= (float(p["timestamp"]) - t_b) <= 0.30]
+        if len(in_seg) < 2 or len(out_seg) < 2:
+            continue
+
+        dt_in = max(1e-3, t_a - float(in_seg[0]["timestamp"]))
+        v_in = np.array([
+            float(p_a["x"]) - float(in_seg[0]["x"]),
+            float(p_a["y"]) - float(in_seg[0]["y"]),
+        ]) / dt_in
+
+        dt_out = max(1e-3, float(out_seg[-1]["timestamp"]) - t_b)
+        v_out = np.array([
+            float(out_seg[-1]["x"]) - float(p_b["x"]),
+            float(out_seg[-1]["y"]) - float(p_b["y"]),
+        ]) / dt_out
+
+        in_speed = float(np.linalg.norm(v_in))
+        out_speed = float(np.linalg.norm(v_out))
+        if in_speed < 40.0 or out_speed < 80.0:
+            continue
+
+        cos_dir = float(np.clip(np.dot(v_in, v_out) / max(1e-6, in_speed * out_speed), -1.0, 1.0))
+        dir_change_deg = float(np.degrees(np.arccos(cos_dir)))
+        if dir_change_deg < 45.0:
+            continue
+
+        vy_diff = float(v_in[1] - v_out[1])
+        if (float(v_in[1]) * float(v_out[1]) < 0.0) and abs(vy_diff) > 1e-3:
+            t_raw = ((float(p_b["y"]) - float(p_a["y"])) + float(v_in[1]) * t_a - float(v_out[1]) * t_b) / vy_diff
+            t_hit = max(t_a, min(t_b, t_raw))
+        else:
+            t_hit = 0.5 * (t_a + t_b)
+
+        w_a = (t_b - t_hit) / max(1e-3, dt_gap)
+        w_b = 1.0 - w_a
+        x_fwd = float(p_a["x"]) + float(v_in[0]) * (t_hit - t_a)
+        y_fwd = float(p_a["y"]) + float(v_in[1]) * (t_hit - t_a)
+        x_bwd = float(p_b["x"]) - float(v_out[0]) * (t_b - t_hit)
+        y_bwd = float(p_b["y"]) - float(v_out[1]) * (t_b - t_hit)
+        x_hit = w_a * x_fwd + w_b * x_bwd
+        y_hit = w_a * y_fwd + w_b * y_bwd
+        f_hit = int(round(t_hit * eff_fps))
+
+        # Downward->upward reversal cannot be caused by gravity; otherwise require player proximity
+        is_upward_return = float(v_in[1]) > 40.0 and float(v_out[1]) < -60.0
+        if not is_upward_return and player_tracks:
+            min_dist = _min_player_reach_distance(x_hit, y_hit, f_hit, player_tracks, max_frame_gap=max_gap)
+            if min_dist is not None and min_dist > 230.0:
+                continue
+
+        speed_ratio = out_speed / max(in_speed, 25.0)
+        score = (dir_change_deg / 180.0) * 0.70 + min(2.0, max(0.0, speed_ratio - 1.0)) * 0.30
+        attack_angle_deg = math.degrees(math.atan2(float(v_out[1]), max(1e-3, abs(float(v_out[0])))))
+        candidates.append({
+            "traj_idx": idx,
+            "frame_idx": f_hit,
+            "timestamp": round(t_hit, 3),
+            "x": round(x_hit, 1),
+            "y": round(y_hit, 1),
+            "direction_change_deg": round(dir_change_deg, 1),
+            "post_speed_px_s": round(out_speed, 1),
+            "attack_angle_deg": round(attack_angle_deg, 1),
+            "score": float(score) * 0.92,
+        })
+
     if not candidates:
         return empty
 
@@ -673,21 +815,70 @@ def detect_rally_strokes(
             kept.append(c)
     kept.sort(key=lambda c: (c["timestamp"], c["frame_idx"]))
 
-    max_gap = max(12, int(round(0.9 * eff_fps)))
+    # Opening serve anchoring: when the first tracked flight starts well before the first reversal
+    p0 = smoothed_traj[0]
+    t0 = float(p0["timestamp"])
+    if kept and (float(kept[0]["timestamp"]) - t0) >= 0.18:
+        init_seg = [p for p in smoothed_traj if 0.0 <= (float(p["timestamp"]) - t0) <= 0.28]
+        if len(init_seg) >= 2:
+            dt0 = max(1e-3, float(init_seg[-1]["timestamp"]) - t0)
+            v0 = np.array([
+                float(init_seg[-1]["x"]) - float(p0["x"]),
+                float(init_seg[-1]["y"]) - float(p0["y"]),
+            ]) / dt0
+            spd0 = float(np.linalg.norm(v0))
+            if spd0 >= 80.0:
+                recv_role = _match_player_role_for_stroke(
+                    kept[0]["x"],
+                    kept[0]["y"],
+                    kept[0]["frame_idx"],
+                    player_tracks,
+                    max_frame_gap=max_gap,
+                )
+                server_role = "far" if recv_role == "near" else ("near" if recv_role == "far" else "unknown")
+                server_box = _lookup_player_box(int(p0["frame_idx"]), server_role, player_tracks, max_frame_gap=max_gap + 15)
+                if server_box is not None:
+                    sx_anc = 0.5 * (server_box[0] + server_box[2])
+                    sy_anc = 0.5 * (server_box[1] + server_box[3])
+                    dist_srv = math.hypot(float(p0["x"]) - sx_anc, float(p0["y"]) - sy_anc)
+                    lead_s = min(0.45, dist_srv / max(220.0, spd0)) if dist_srv > 60.0 else 0.0
+                else:
+                    sx_anc, sy_anc = float(p0["x"]), float(p0["y"])
+                    lead_s = 0.0
+                t_serve = max(0.0, round(t0 - lead_s, 3))
+                f_serve = max(0, int(round(t_serve * eff_fps)))
+                kept.insert(0, {
+                    "traj_idx": 0,
+                    "frame_idx": f_serve,
+                    "timestamp": t_serve,
+                    "x": round(sx_anc, 1),
+                    "y": round(sy_anc, 1),
+                    "direction_change_deg": 0.0,
+                    "post_speed_px_s": round(spd0, 1),
+                    "attack_angle_deg": round(math.degrees(math.atan2(float(v0[1]), max(1e-3, abs(float(v0[0]))))), 1),
+                    "score": 1.0,
+                    "forced_role": server_role,
+                    "is_opening_serve": True,
+                })
+
     half_len = float(getattr(court_world, "length_m", 13.40)) * 0.5 if court_world is not None else 6.70
 
     # Pre-assign player roles chronologically with tie-breaking alternation
     roles: List[str] = []
     prev_r: Optional[str] = None
     for item in kept:
-        r = _match_player_role_for_stroke(
-            item["x"],
-            item["y"],
-            item["frame_idx"],
-            player_tracks,
-            max_frame_gap=max_gap,
-            prev_role=prev_r,
-        )
+        forced = item.get("forced_role")
+        if forced in ("near", "far"):
+            r = forced
+        else:
+            r = _match_player_role_for_stroke(
+                item["x"],
+                item["y"],
+                item["frame_idx"],
+                player_tracks,
+                max_frame_gap=max_gap,
+                prev_role=prev_r,
+            )
         roles.append(r)
         if r in ("near", "far"):
             prev_r = r
@@ -769,17 +960,20 @@ def detect_rally_strokes(
             except Exception:
                 kmh = None
 
-        s_type = classify_rally_stroke(
-            item["attack_angle_deg"],
-            item["post_speed_px_s"],
-            kmh,
-            origin_depth_m=origin_depth_m,
-            target_depth_m=target_depth_m,
-            flight_time_s=flight_time_s,
-            arc_height_px=arc_height_px,
-            stroke_index=i,
-            prev_stroke_type=prev_stroke_type,
-        )
+        if item.get("is_opening_serve"):
+            s_type = "serve"
+        else:
+            s_type = classify_rally_stroke(
+                item["attack_angle_deg"],
+                item["post_speed_px_s"],
+                kmh,
+                origin_depth_m=origin_depth_m,
+                target_depth_m=target_depth_m,
+                flight_time_s=flight_time_s,
+                arc_height_px=arc_height_px,
+                stroke_index=i,
+                prev_stroke_type=prev_stroke_type,
+            )
         s_label = STROKE_TYPE_LABELS.get(s_type, s_type.replace("_", " ").title())
         type_counts[s_type] = type_counts.get(s_type, 0) + 1
         prev_stroke_type = s_type

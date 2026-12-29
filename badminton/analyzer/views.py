@@ -596,7 +596,6 @@ def export_report(request, analysis_id):
         'shot_type': analysis.shot_type,
         'shot_type_display': analysis.get_shot_type_display(),
         'dominant_hand': dominant_hand,
-        'pose_backend': summary.get('pose_backend'),
         'angles': summary.get('angles'),
         'ideal_angles': summary.get('ideal_angles'),
         'angle_differences': summary.get('angle_differences'),
