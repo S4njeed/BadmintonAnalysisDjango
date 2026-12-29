@@ -41,8 +41,8 @@
                             <th>Date</th>
                             <th>Shot / Mode</th>
                             <th>Hand</th>
-                            <th>Hit Elbow</th>
-                            <th>Speed</th>
+                            <th>Key Metric</th>
+                            <th>Speed / Depth</th>
                             <th>Status</th>
                             <th>Actions</th>
                         </tr>
@@ -63,10 +63,14 @@
                                     {% if m %}{{ m.dominant_hand|title }}{% else %}{{ analysis.get_dominant_hand_display }}{% endif %}
                                 </td>
                                 <td>
-                                    {% if m and m.hit_elbow is not None %}{{ m.hit_elbow|floatformat:1 }}°{% else %}—{% endif %}
+                                    {% if m and m.is_rally %}
+                                        {% if m.stroke_count is not None %}{{ m.stroke_count }} strokes{% if m.avg_stroke_interval_s is not None %} ({{ m.avg_stroke_interval_s|floatformat:2 }}s/shot){% endif %}{% else %}—{% endif %}
+                                    {% elif m and m.hit_elbow is not None %}{{ m.hit_elbow|floatformat:1 }}°{% else %}—{% endif %}
                                 </td>
                                 <td>
-                                    {% if m and m.shuttle_speed_kmh is not None %}{{ m.shuttle_speed_kmh|floatformat:1 }} km/h{% else %}—{% endif %}
+                                    {% if m and m.is_rally %}
+                                        {% if m.avg_target_depth_m is not None %}{{ m.avg_target_depth_m|floatformat:2 }}m avg depth{% else %}—{% endif %}
+                                    {% elif m and m.shuttle_speed_kmh is not None %}{{ m.shuttle_speed_kmh|floatformat:1 }} km/h{% else %}—{% endif %}
                                 </td>
                                 <td>
                                     {% if analysis.is_analyzed %}

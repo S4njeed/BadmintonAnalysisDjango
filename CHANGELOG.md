@@ -10,6 +10,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ---
 
+## [2.12.0] - 2026-12-29
+
+### Added
+- **Mode-aware Game / Match Analytics across the app (`views.py`, `analysis_detail.html`, `progress.html`, `history.html`, `print_report.html`):**
+  - Replaced irrelevant single-shot elbow/stance cards on `game_analysis` detail pages with **Player Initiative & Shot Mix** (`Near` vs `Far` attack/defense/neutral + sorted shot-distribution pills), **Depth, Direction & Tempo**, **3D Court World Coverage**, match-specific top KPIs, and **Match Snapshots** (`Opening`, `Mid-Rally`, `Closing`).
+  - Upgraded **Progress Trends** (`?shot_type=game_analysis`) with rally KPIs (**Strokes / Rally**, **Rally Tempo**, **Avg Shot Depth**), 3 rally charts (**Rally Strokes & Duration**, **Shot Placement & Direction Mix**, **Rally Tempo & Avg Target Depth**), and rally-specific table columns (plus smart mixed rows under **All Shots**).
+  - Updated **Compare**, **History**, and **Print / PDF Report** to compare and display real rally metrics (strokes, duration, tempo, depth, cross-court share, court travel, peak rally speed) for `game_analysis` sessions instead of single-shot elbow angles.
+- **Tests:** Added `test_game_analysis_progress_detail_and_compare_show_rally_metrics` in `test_upgrades.py` (`91 / 91` tests passing).
+
+---
+
 ## [2.11.0] - 2026-12-29
 
 ### Security

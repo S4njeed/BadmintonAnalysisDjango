@@ -347,6 +347,42 @@
         <!-- Compact Top KPI Strip -->
         <div class="col-12 mb-3">
             <div class="row g-2">
+                {% if is_game_analysis %}
+                <div class="col-6 col-lg-3">
+                    <div class="kpi-tile">
+                        <div class="kpi-label">Analysis Mode</div>
+                        <div class="kpi-value">{{ analysis.get_shot_type_display }}</div>
+                        <div class="small text-muted">Court &amp; Rally Tracking · {{ rally_stats.players_detected|default:0 }} players</div>
+                    </div>
+                </div>
+                <div class="col-6 col-lg-3">
+                    <div class="kpi-tile" style="border-left-color: #0284c7;">
+                        <div class="kpi-label">Rally Length &amp; Tempo</div>
+                        <div class="kpi-value">{{ rally_stats.stroke_count|default:0 }} strokes</div>
+                        <div class="small text-muted">
+                            {{ rally_stats.rally_duration_s|default:0|floatformat:2 }}s · {% if rally_stats.avg_stroke_interval_s is not None %}{{ rally_stats.avg_stroke_interval_s|floatformat:2 }}s/shot{% else %}N/A{% endif %}
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6 col-lg-3">
+                    <div class="kpi-tile" style="border-left-color: #d97706;">
+                        <div class="kpi-label">Shot Depth Profile</div>
+                        <div class="kpi-value">{% if rally_stats.depth_distribution.avg_target_depth_m is not None %}{{ rally_stats.depth_distribution.avg_target_depth_m|floatformat:2 }}m avg{% else %}N/A{% endif %}</div>
+                        <div class="small text-muted">
+                            Front {{ rally_stats.depth_distribution.front.pct|default:0|floatformat:0 }}% · Mid {{ rally_stats.depth_distribution.mid.pct|default:0|floatformat:0 }}% · Deep {{ rally_stats.depth_distribution.deep.pct|default:0|floatformat:0 }}%
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6 col-lg-3">
+                    <div class="kpi-tile" style="border-left-color: #16a34a;">
+                        <div class="kpi-label">Direction &amp; Coverage</div>
+                        <div class="kpi-value">
+                            {% if rally_stats.direction_distribution.straight.pct is not None %}{{ rally_stats.direction_distribution.straight.pct|floatformat:0 }}% str · {{ rally_stats.direction_distribution.cross.pct|default:0|floatformat:0 }}% cross{% else %}N/A{% endif %}
+                        </div>
+                        <div class="small text-muted">Travel {{ analysis.analysis_summary.court_world_3d.footwork_travel_m|default:"0" }}m</div>
+                    </div>
+                </div>
+                {% else %}
                 <div class="col-6 col-lg-3">
                     <div class="kpi-tile">
                         <div class="kpi-label">Shot &amp; Pose Engine</div>
@@ -409,6 +445,7 @@
                         {% endif %}
                     </div>
                 </div>
+                {% endif %}
             </div>
         </div>
         {% elif analysis.analysis_summary %}
@@ -481,10 +518,10 @@
                 </div>
             {% endif %}
 
-            <!-- Compact Clickable Key Frames Strip -->
+            <!-- Compact Clickable Key Frames / Match Snapshots Strip -->
             <div class="card dashboard-card mb-3">
                 <div class="card-header d-flex justify-content-between align-items-center py-2">
-                    <h3 class="h6 mb-0"><i class="fas fa-film me-2"></i>Shot Key Frames</h3>
+                    <h3 class="h6 mb-0"><i class="fas fa-film me-2"></i>{% if is_game_analysis %}Match Snapshots{% else %}Shot Key Frames{% endif %}</h3>
                     <small style="opacity: 0.85;">Click a frame to seek video</small>
                 </div>
                 <div class="card-body p-2">
@@ -492,14 +529,14 @@
                         <div class="col-4">
                             <div class="keyframe-thumb text-center" data-seek-time="{{ analysis.analysis_summary.key_frames.pre_hit.timestamp|default:'' }}">
                                 {% if analysis.pre_hit_frame %}
-                                    <img src="{{ analysis.pre_hit_frame.url }}" alt="Pre-hit Form">
+                                    <img src="{{ analysis.pre_hit_frame.url }}" alt="{% if is_game_analysis %}Opening Snapshot{% else %}Pre-hit Form{% endif %}">
                                 {% else %}
                                     <div class="d-flex align-items-center justify-content-center bg-light" style="height: 118px;">
                                         <span class="small text-muted">No frame</span>
                                     </div>
                                 {% endif %}
                                 <div class="d-flex justify-content-between align-items-center mt-1 px-1">
-                                    <span class="small fw-bold text-success">Pre-Hit</span>
+                                    <span class="small fw-bold text-success">{% if is_game_analysis %}Opening{% else %}Pre-Hit{% endif %}</span>
                                     {% if analysis.analysis_summary.key_frames.pre_hit.timestamp is not None %}
                                     <span class="badge bg-secondary font-monospace">{{ analysis.analysis_summary.key_frames.pre_hit.timestamp|floatformat:2 }}s</span>
                                     {% endif %}
@@ -509,14 +546,14 @@
                         <div class="col-4">
                             <div class="keyframe-thumb text-center" data-seek-time="{{ analysis.analysis_summary.key_frames.hit.timestamp|default:'' }}">
                                 {% if analysis.hit_frame %}
-                                    <img src="{{ analysis.hit_frame.url }}" alt="Hit Moment">
+                                    <img src="{{ analysis.hit_frame.url }}" alt="{% if is_game_analysis %}Mid-Rally Snapshot{% else %}Hit Moment{% endif %}">
                                 {% else %}
                                     <div class="d-flex align-items-center justify-content-center bg-light" style="height: 118px;">
                                         <span class="small text-muted">No frame</span>
                                     </div>
                                 {% endif %}
                                 <div class="d-flex justify-content-between align-items-center mt-1 px-1">
-                                    <span class="small fw-bold text-danger">Hit Moment</span>
+                                    <span class="small fw-bold text-danger">{% if is_game_analysis %}Mid-Rally{% else %}Hit Moment{% endif %}</span>
                                     {% if analysis.analysis_summary.key_frames.hit.timestamp is not None %}
                                     <span class="badge bg-secondary font-monospace">{{ analysis.analysis_summary.key_frames.hit.timestamp|floatformat:2 }}s</span>
                                     {% endif %}
@@ -526,14 +563,14 @@
                         <div class="col-4">
                             <div class="keyframe-thumb text-center" data-seek-time="{{ analysis.analysis_summary.key_frames.follow_through.timestamp|default:'' }}">
                                 {% if analysis.follow_through_frame %}
-                                    <img src="{{ analysis.follow_through_frame.url }}" alt="Follow-Through">
+                                    <img src="{{ analysis.follow_through_frame.url }}" alt="{% if is_game_analysis %}Closing Snapshot{% else %}Follow-Through{% endif %}">
                                 {% else %}
                                     <div class="d-flex align-items-center justify-content-center bg-light" style="height: 118px;">
                                         <span class="small text-muted">No frame</span>
                                     </div>
                                 {% endif %}
                                 <div class="d-flex justify-content-between align-items-center mt-1 px-1">
-                                    <span class="small fw-bold text-primary">Follow-Through</span>
+                                    <span class="small fw-bold text-primary">{% if is_game_analysis %}Closing{% else %}Follow-Through{% endif %}</span>
                                     {% if analysis.analysis_summary.key_frames.follow_through.timestamp is not None %}
                                     <span class="badge bg-secondary font-monospace">{{ analysis.analysis_summary.key_frames.follow_through.timestamp|floatformat:2 }}s</span>
                                     {% endif %}
@@ -546,6 +583,114 @@
         </div>
 
         <div class="col-lg-5">
+            {% if is_game_analysis %}
+            <div class="card dashboard-card mb-3">
+                <div class="card-header py-2 d-flex justify-content-between align-items-center">
+                    <h3 class="h6 mb-0"><i class="fas fa-table-tennis me-2"></i>Player Initiative &amp; Shot Mix</h3>
+                    <span class="badge bg-info text-dark">Match Rally</span>
+                </div>
+                <div class="card-body p-3">
+                    {% if rally_stats.by_player %}
+                    <table class="table table-sm table-hover align-middle mb-2">
+                        <thead>
+                            <tr class="small text-muted">
+                                <th>Player</th>
+                                <th>Strokes</th>
+                                <th>Atk</th>
+                                <th>Def</th>
+                                <th>Neu</th>
+                                <th class="text-end">Avg Depth</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for role, pdata in rally_stats.by_player.items %}
+                            <tr>
+                                <td class="fw-semibold text-capitalize">{{ role }}</td>
+                                <td>{{ pdata.strokes|default:0 }}</td>
+                                <td><span class="badge bg-danger">{{ pdata.attacking|default:0 }}</span></td>
+                                <td><span class="badge bg-info text-dark">{{ pdata.defensive|default:0 }}</span></td>
+                                <td><span class="badge bg-secondary">{{ pdata.neutral|default:0 }}</span></td>
+                                <td class="text-end">{% if pdata.avg_target_depth_m is not None %}{{ pdata.avg_target_depth_m|floatformat:2 }}m{% else %}—{% endif %}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                    {% else %}
+                    <p class="small text-muted mb-2">Player split metrics are unavailable for this rally.</p>
+                    {% endif %}
+                    {% if rally_shot_breakdown %}
+                    <div class="small text-muted fw-semibold mb-1">Shot Distribution</div>
+                    <div class="d-flex flex-wrap gap-1">
+                        {% for item in rally_shot_breakdown %}
+                        <span class="badge bg-light text-dark border">{{ item.label }}: {{ item.count }} ({{ item.pct|floatformat:0 }}%)</span>
+                        {% endfor %}
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+
+            <div class="card dashboard-card mb-3">
+                <div class="card-header py-2">
+                    <h3 class="h6 mb-0"><i class="fas fa-tachometer-alt me-2"></i>Depth, Direction &amp; Tempo</h3>
+                </div>
+                <div class="card-body p-3">
+                    <div class="row g-2">
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Avg Target Depth</div>
+                                <div class="fw-val">{% if rally_stats.depth_distribution.avg_target_depth_m is not None %}{{ rally_stats.depth_distribution.avg_target_depth_m|floatformat:2 }} m{% else %}N/A{% endif %}</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Front / Mid / Deep</div>
+                                <div class="fw-val">{{ rally_stats.depth_distribution.front.pct|default:0|floatformat:0 }}% / {{ rally_stats.depth_distribution.mid.pct|default:0|floatformat:0 }}% / {{ rally_stats.depth_distribution.deep.pct|default:0|floatformat:0 }}%</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Straight / Cross</div>
+                                <div class="fw-val">{{ rally_stats.direction_distribution.straight.pct|default:0|floatformat:0 }}% / {{ rally_stats.direction_distribution.cross.pct|default:0|floatformat:0 }}%</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Rally Tempo</div>
+                                <div class="fw-val">{% if rally_stats.avg_stroke_interval_s is not None %}{{ rally_stats.avg_stroke_interval_s|floatformat:2 }} s/shot{% else %}N/A{% endif %}</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Rally Duration</div>
+                                <div class="fw-val">{{ rally_stats.rally_duration_s|default:0|floatformat:2 }} s</div>
+                            </div>
+                        </div>
+                        <div class="col-6">
+                            <div class="footwork-mini-tile">
+                                <div class="fw-label">Players / FPS</div>
+                                <div class="fw-val">{{ rally_stats.players_detected|default:0 }} · {{ analysis.analysis_summary.video_fps|default:analysis.source_fps|default:"Auto"|floatformat:0 }}</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            {% if analysis.analysis_summary and analysis.analysis_summary.court_world_3d %}
+            <div class="card dashboard-card mb-3">
+                <div class="card-header py-2">
+                    <h3 class="h6 mb-0"><i class="fas fa-map-marker-alt me-2"></i>3D Court World Coverage</h3>
+                </div>
+                <div class="card-body p-3 small">
+                    <div class="row g-2">
+                        <div class="col-6"><strong>Dominant Zone:</strong><br>{{ analysis.analysis_summary.court_world_3d.dominant_zone|default:"Unknown" }}</div>
+                        <div class="col-6"><strong>Court Travel:</strong><br>{{ analysis.analysis_summary.court_world_3d.footwork_travel_m|default:"0" }} m</div>
+                        <div class="col-6"><strong>Camera Height:</strong> {{ analysis.analysis_summary.court_world_3d.camera_height_m|default:"N/A" }} m</div>
+                        <div class="col-6"><strong>Tracked Strokes:</strong> {{ rally_stats.stroke_count|default:0 }}</div>
+                    </div>
+                </div>
+            </div>
+            {% endif %}
+            {% else %}
             {% if analysis.analysis_summary and analysis.analysis_summary.angles and analysis.analysis_summary.ideal_angles %}
             <div class="card dashboard-card mb-3">
                 <div class="card-header py-2">
@@ -719,6 +864,7 @@
                     {% endif %}
                 </div>
             </div>
+            {% endif %}
             {% endif %}
         </div>
 

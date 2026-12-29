@@ -1306,6 +1306,75 @@ class ProgressAndCompareTests(TestCase):
         blocked = self.client.get(reverse("analyzer:compare_analyses") + f"?a={a1.id}&b={other.id}")
         self.assertEqual(blocked.status_code, 404)
 
+    def test_game_analysis_progress_detail_and_compare_show_rally_metrics(self):
+        from django.contrib.auth.models import User
+
+        u1 = User.objects.create_user(username="rally_prog_u1", password="StrongTestPassword!99")
+        mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+        def _make_rally(strokes_cnt, dur_s, travel_m):
+            return VideoAnalysis.objects.create(
+                user=u1,
+                input_video=SimpleUploadedFile("g.mp4", mp4, content_type="video/mp4"),
+                output_video=SimpleUploadedFile("go.mp4", mp4, content_type="video/mp4"),
+                shot_type="game_analysis",
+                dominant_hand="right",
+                is_analyzed=True,
+                analysis_summary={
+                    "status": "complete",
+                    "shot_type": "game_analysis",
+                    "video_fps": 25.0,
+                    "angles": {"pre_hit": 143.0, "hit": 152.3, "follow_through": 132.5},
+                    "ideal_angles": {"pre_hit": 90.0, "hit": 165.0, "follow_through": 150.0},
+                    "angle_differences": {"pre_hit": 53.0, "hit": -12.7, "follow_through": -17.5},
+                    "footwork_3d": {"phases": {"hit": {"stance_width_m": 1.00, "contact_above_head_m": -0.34}}},
+                    "court_world_3d": {"enabled": True, "dominant_zone": "Midcourt Center (Near Side)", "footwork_travel_m": travel_m, "camera_height_m": 4.27},
+                    "rally_analysis": {
+                        "stroke_count": strokes_cnt,
+                        "rally_duration_s": dur_s,
+                        "players_detected": 2,
+                        "stroke_type_counts": {"serve": 1, "smash": 2, "drive": 1},
+                        "strokes": [
+                            {"stroke_index": 1, "timestamp": 1.6, "player_role": "far", "stroke_type": "serve", "target_depth_m": 3.2, "target_depth_band": "mid", "direction": "straight", "shuttle_speed_kmh": 65.0},
+                            {"stroke_index": 2, "timestamp": 2.4, "player_role": "near", "stroke_type": "smash", "target_depth_m": 4.8, "target_depth_band": "deep", "direction": "cross", "shuttle_speed_kmh": 145.0},
+                        ],
+                    },
+                },
+            )
+
+        g1 = _make_rally(16, 24.0, 62.5)
+        g2 = _make_rally(24, 30.0, 84.0)
+
+        self.client.force_login(u1)
+
+        # Progress page for game_analysis shows rally charts/KPIs instead of single-shot elbow charts
+        prog_res = self.client.get(reverse("analyzer:progress_dashboard") + "?shot_type=game_analysis")
+        self.assertEqual(prog_res.status_code, 200)
+        self.assertTrue(prog_res.context["is_rally_view"])
+        self.assertIn(b"Strokes / Rally", prog_res.content)
+        self.assertIn(b"Rally Tempo", prog_res.content)
+        self.assertIn(b"Avg Shot Depth", prog_res.content)
+        self.assertIn(b"chartRallyVolume", prog_res.content)
+        self.assertNotIn(b"Latest Hit Elbow", prog_res.content)
+        self.assertNotIn(b"Hit Elbow Extension", prog_res.content)
+        self.assertNotIn(b"Target 165", prog_res.content)
+
+        # Analysis detail page for game_analysis hides single-shot sidebar cards & shows rally analytics
+        det_res = self.client.get(reverse("analyzer:analysis_detail", args=[g2.id]))
+        self.assertEqual(det_res.status_code, 200)
+        self.assertIn(b"Player Initiative &amp; Shot Mix", det_res.content)
+        self.assertIn(b"Depth, Direction &amp; Tempo", det_res.content)
+        self.assertNotIn(b"Joint Angle Analysis (Elbow)", det_res.content)
+        self.assertNotIn(b"3D Footwork &amp; Biomechanics", det_res.content)
+
+        # Compare page for two game_analysis clips uses rally comparison metrics
+        cmp_res = self.client.get(reverse("analyzer:compare_analyses") + f"?a={g1.id}&b={g2.id}")
+        self.assertEqual(cmp_res.status_code, 200)
+        row_names = {r["metric"] for r in cmp_res.context["comparison_rows"]}
+        self.assertIn("Strokes in Rally", row_names)
+        self.assertIn("Rally Tempo", row_names)
+        self.assertNotIn("Hit Elbow Extension", row_names)
+
 
 class AdminUiAndReportToolsTests(TestCase):
     def setUp(self):

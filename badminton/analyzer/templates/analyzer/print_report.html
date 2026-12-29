@@ -81,6 +81,51 @@
         <button class="print-btn no-print" onclick="window.print()">Print / Save as PDF</button>
     </div>
 
+    {% if is_game_analysis %}
+    <div class="section">
+        <h2>Match Summary</h2>
+        <div class="grid">
+            <div class="card">
+                <div class="label">Rally Length</div>
+                <div class="val">{{ rally_stats.stroke_count|default:0 }} strokes</div>
+                <div class="meta">Duration: {{ rally_stats.rally_duration_s|default:0|floatformat:2 }}s</div>
+            </div>
+            <div class="card">
+                <div class="label">Rally Tempo</div>
+                <div class="val">{% if rally_stats.avg_stroke_interval_s is not None %}{{ rally_stats.avg_stroke_interval_s|floatformat:2 }} s/shot{% else %}N/A{% endif %}</div>
+                <div class="meta">Players: {{ rally_stats.players_detected|default:0 }}</div>
+            </div>
+            <div class="card">
+                <div class="label">Depth &amp; Direction</div>
+                <div class="val">{% if rally_stats.depth_distribution.avg_target_depth_m is not None %}{{ rally_stats.depth_distribution.avg_target_depth_m|floatformat:2 }} m{% else %}N/A{% endif %}</div>
+                <div class="meta">Straight {{ rally_stats.direction_distribution.straight.pct|default:0|floatformat:0 }}% · Cross {{ rally_stats.direction_distribution.cross.pct|default:0|floatformat:0 }}%</div>
+            </div>
+        </div>
+    </div>
+
+    {% if rally_stats.by_player %}
+    <div class="section">
+        <h2>Player Breakdown</h2>
+        <table>
+            <thead>
+                <tr><th>Player</th><th>Strokes</th><th>Attacking</th><th>Defensive</th><th>Neutral</th><th>Avg Depth (m)</th></tr>
+            </thead>
+            <tbody>
+                {% for role, pdata in rally_stats.by_player.items %}
+                <tr>
+                    <td style="text-transform: capitalize;">{{ role }}</td>
+                    <td>{{ pdata.strokes|default:0 }}</td>
+                    <td>{{ pdata.attacking|default:0 }}</td>
+                    <td>{{ pdata.defensive|default:0 }}</td>
+                    <td>{{ pdata.neutral|default:0 }}</td>
+                    <td>{% if pdata.avg_target_depth_m is not None %}{{ pdata.avg_target_depth_m|floatformat:2 }}{% else %}N/A{% endif %}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+    {% else %}
     <div class="section">
         <h2>Key Metrics</h2>
         <div class="grid">
@@ -130,6 +175,7 @@
             </tbody>
         </table>
     </div>
+    {% endif %}
 
     <div class="section">
         <h2>AI Coaching Breakdown</h2>

@@ -23,7 +23,12 @@ from django.utils import timezone
 
 from .forms import VideoUploadForm, SignUpForm  # Import SignUpForm
 from .models import AnalysisJob, VideoAnalysis, compute_file_sha256, safe_delete_unreferenced_file
-from .services.ollama_feedback_service import generate_feedback, parse_coaching_feedback
+from .services.ollama_feedback_service import (
+    build_rally_tactical_summary,
+    generate_feedback,
+    parse_coaching_feedback,
+)
+from .services.shuttle_trajectory_service import STROKE_TYPE_LABELS
 from .services.video_analysis_app import DjangoVideoAnalysisApp
 
 logger = logging.getLogger(__name__)
@@ -135,6 +140,20 @@ def analysis_detail(request, analysis_id):
     hit_footwork = fw_phases.get('hit') or fw_phases.get('pre_hit')
     parsed_feedback = parse_coaching_feedback(summary.get('ai_feedback', ''))
     overlay_telemetry = summary.get('overlay_telemetry') if isinstance(summary.get('overlay_telemetry'), dict) else None
+    is_game_analysis = (analysis.shot_type == 'game_analysis')
+    rally_stats = build_rally_tactical_summary(summary) if is_game_analysis else None
+    rally_shot_breakdown = []
+    if is_game_analysis and isinstance(rally_stats, dict):
+        counts = rally_stats.get('stroke_type_counts') or {}
+        total_cnt = max(1, sum(int(v) for v in counts.values() if isinstance(v, (int, float))))
+        for stype, scount in sorted(counts.items(), key=lambda kv: (-int(kv[1]), kv[0])):
+            cnt = int(scount)
+            rally_shot_breakdown.append({
+                'type': stype,
+                'label': STROKE_TYPE_LABELS.get(stype, stype.replace('_', ' ').title()),
+                'count': cnt,
+                'pct': round(100.0 * cnt / total_cnt, 1),
+            })
 
     with _running_lock:
         run_entry = running_analyses.get(str_analysis_id)
@@ -150,6 +169,9 @@ def analysis_detail(request, analysis_id):
         'total_shot_duration': total_shot_duration,
         'hit_footwork': hit_footwork,
         'overlay_telemetry': overlay_telemetry,
+        'is_game_analysis': is_game_analysis,
+        'rally_stats': rally_stats,
+        'rally_shot_breakdown': rally_shot_breakdown,
     }
     return render(request, 'analyzer/analysis_detail.html', context)
 
@@ -581,12 +603,15 @@ def export_report(request, analysis_id):
 
     fmt = (request.GET.get('format') or 'json').strip().lower()
     if fmt == 'print':
+        is_game = (analysis.shot_type == 'game_analysis')
         return render(request, 'analyzer/print_report.html', {
             'analysis': analysis,
             'summary': summary,
             'dominant_hand': dominant_hand,
             'parsed_feedback': parsed_feedback,
             'hit_footwork': hit_footwork,
+            'is_game_analysis': is_game,
+            'rally_stats': build_rally_tactical_summary(summary) if is_game else None,
         })
 
     report = {
@@ -889,6 +914,66 @@ def save_court_calibration(request, analysis_id):
 def _extract_session_metrics(analysis: VideoAnalysis) -> dict:
     """Extract normalized scalar metrics from a completed VideoAnalysis for trends/comparison."""
     summary = analysis.analysis_summary if isinstance(analysis.analysis_summary, dict) else {}
+    is_rally = (analysis.shot_type == 'game_analysis')
+
+    def _f(v):
+        return round(float(v), 2) if isinstance(v, (int, float)) and math.isfinite(float(v)) else None
+
+    if is_rally:
+        rs = build_rally_tactical_summary(summary)
+        depth_dist = rs.get('depth_distribution') or {}
+        dir_dist = rs.get('direction_distribution') or {}
+        by_player = rs.get('by_player') or {}
+        cw = summary.get('court_world_3d') or {}
+        raw_strokes = (summary.get('rally_analysis') or {}).get('strokes') or []
+        rally_speeds = [
+            float(st['shuttle_speed_kmh'])
+            for st in raw_strokes
+            if isinstance(st, dict) and isinstance(st.get('shuttle_speed_kmh'), (int, float)) and math.isfinite(float(st['shuttle_speed_kmh']))
+        ]
+        atk_total = sum(int((b or {}).get('attacking', 0)) for b in by_player.values()) if by_player else None
+        def_total = sum(int((b or {}).get('defensive', 0)) for b in by_player.values()) if by_player else None
+
+        return {
+            'id': analysis.id,
+            'label': f"#{analysis.id}",
+            'date': analysis.created_at.strftime('%Y-%m-%d'),
+            'date_display': analysis.created_at.strftime('%b %d, %Y'),
+            'shot_type': analysis.shot_type,
+            'shot_type_display': analysis.get_shot_type_display(),
+            'dominant_hand': str(summary.get('dominant_hand') or analysis.dominant_hand or 'right'),
+            'is_rally': True,
+            'pre_hit_elbow': None,
+            'hit_elbow': None,
+            'follow_elbow': None,
+            'ideal_hit_elbow': None,
+            'elbow_delta': None,
+            'contact_above_head_m': None,
+            'stance_width_m': None,
+            'hip_shoulder_sep_deg': None,
+            'prep_time_s': None,
+            'follow_time_s': None,
+            'total_duration_s': None,
+            'shuttle_speed_kmh': round(max(rally_speeds), 1) if rally_speeds else None,
+            'attack_angle_deg': None,
+            'speed_source': 'rally_flight' if rally_speeds else None,
+            'hit_timestamp': _f((raw_strokes[0] or {}).get('timestamp')) if raw_strokes else None,
+            'stroke_count': rs.get('stroke_count'),
+            'rally_duration_s': _f(rs.get('rally_duration_s')),
+            'avg_stroke_interval_s': _f(rs.get('avg_stroke_interval_s')),
+            'players_detected': rs.get('players_detected'),
+            'avg_target_depth_m': _f(depth_dist.get('avg_target_depth_m')),
+            'front_pct': _f((depth_dist.get('front') or {}).get('pct')),
+            'mid_pct': _f((depth_dist.get('mid') or {}).get('pct')),
+            'deep_pct': _f((depth_dist.get('deep') or {}).get('pct')),
+            'straight_pct': _f((dir_dist.get('straight') or {}).get('pct')),
+            'cross_pct': _f((dir_dist.get('cross') or {}).get('pct')),
+            'court_travel_m': _f(cw.get('footwork_travel_m')),
+            'dominant_zone': cw.get('dominant_zone'),
+            'attacking_strokes': atk_total,
+            'defensive_strokes': def_total,
+        }
+
     angles = summary.get('angles') or {}
     ideal = summary.get('ideal_angles') or {}
     diffs = summary.get('angle_differences') or {}
@@ -903,9 +988,6 @@ def _extract_session_metrics(analysis: VideoAnalysis) -> dict:
     if isinstance(prep, (int, float)) and isinstance(foll, (int, float)):
         total_dur = round(float(prep) + float(foll), 3)
 
-    def _f(v):
-        return round(float(v), 2) if isinstance(v, (int, float)) and math.isfinite(float(v)) else None
-
     return {
         'id': analysis.id,
         'label': f"#{analysis.id}",
@@ -914,6 +996,7 @@ def _extract_session_metrics(analysis: VideoAnalysis) -> dict:
         'shot_type': analysis.shot_type,
         'shot_type_display': analysis.get_shot_type_display(),
         'dominant_hand': str(summary.get('dominant_hand') or analysis.dominant_hand or 'right'),
+        'is_rally': False,
         'pre_hit_elbow': _f(angles.get('pre_hit')),
         'hit_elbow': _f(angles.get('hit')),
         'follow_elbow': _f(angles.get('follow_through')),
@@ -929,12 +1012,26 @@ def _extract_session_metrics(analysis: VideoAnalysis) -> dict:
         'attack_angle_deg': _f(sp.get('attack_angle_deg')),
         'speed_source': sp.get('speed_source'),
         'hit_timestamp': _f(hit_kf.get('timestamp')),
+        'stroke_count': None,
+        'rally_duration_s': None,
+        'avg_stroke_interval_s': None,
+        'players_detected': None,
+        'avg_target_depth_m': None,
+        'front_pct': None,
+        'mid_pct': None,
+        'deep_pct': None,
+        'straight_pct': None,
+        'cross_pct': None,
+        'court_travel_m': None,
+        'dominant_zone': None,
+        'attacking_strokes': None,
+        'defensive_strokes': None,
     }
 
 
 @login_required
 def progress_dashboard(request):
-    """Show longitudinal technique, footwork, and shuttle-speed trends for the current user."""
+    """Show longitudinal technique, footwork, and shuttle-speed (or rally/match) trends for the current user."""
     selected_shot = (request.GET.get('shot_type') or 'all').strip().lower()
     valid_shots = dict(VideoAnalysis.SHOT_TYPES)
     if selected_shot != 'all' and selected_shot not in valid_shots:
@@ -945,9 +1042,17 @@ def progress_dashboard(request):
         qs = qs.filter(shot_type=selected_shot)
 
     series = [_extract_session_metrics(a) for a in qs]
+    is_rally_view = (selected_shot == 'game_analysis')
     hit_elbows = [s['hit_elbow'] for s in series if s['hit_elbow'] is not None]
     speeds = [s['shuttle_speed_kmh'] for s in series if s['shuttle_speed_kmh'] is not None]
     ideal_hits = [s['ideal_hit_elbow'] for s in series if s['ideal_hit_elbow'] is not None]
+
+    rally_strokes = [s['stroke_count'] for s in series if s['stroke_count'] is not None]
+    rally_tempos = [s['avg_stroke_interval_s'] for s in series if s['avg_stroke_interval_s'] is not None]
+    rally_depths = [s['avg_target_depth_m'] for s in series if s['avg_target_depth_m'] is not None]
+    rally_cross = [s['cross_pct'] for s in series if s['cross_pct'] is not None]
+    rally_travels = [s['court_travel_m'] for s in series if s['court_travel_m'] is not None]
+    rally_durs = [s['rally_duration_s'] for s in series if s['rally_duration_s'] is not None]
 
     stats = {
         'session_count': len(series),
@@ -957,11 +1062,24 @@ def progress_dashboard(request):
         'target_hit_elbow': ideal_hits[-1] if ideal_hits else (165.0 if selected_shot == 'smash' else None),
         'best_speed_kmh': round(max(speeds), 1) if speeds else None,
         'latest_speed_kmh': speeds[-1] if speeds else None,
+        'latest_strokes': rally_strokes[-1] if rally_strokes else None,
+        'avg_strokes': round(sum(rally_strokes) / len(rally_strokes), 1) if rally_strokes else None,
+        'latest_tempo_s': rally_tempos[-1] if rally_tempos else None,
+        'avg_tempo_s': round(sum(rally_tempos) / len(rally_tempos), 2) if rally_tempos else None,
+        'latest_depth_m': rally_depths[-1] if rally_depths else None,
+        'avg_depth_m': round(sum(rally_depths) / len(rally_depths), 2) if rally_depths else None,
+        'latest_cross_pct': rally_cross[-1] if rally_cross else None,
+        'avg_cross_pct': round(sum(rally_cross) / len(rally_cross), 1) if rally_cross else None,
+        'latest_travel_m': rally_travels[-1] if rally_travels else None,
+        'avg_travel_m': round(sum(rally_travels) / len(rally_travels), 1) if rally_travels else None,
+        'latest_duration_s': rally_durs[-1] if rally_durs else None,
+        'avg_duration_s': round(sum(rally_durs) / len(rally_durs), 1) if rally_durs else None,
     }
 
     return render(request, 'analyzer/progress.html', {
         'series': series,
         'stats': stats,
+        'is_rally_view': is_rally_view,
         'selected_shot': selected_shot,
         'shot_choices': [('all', 'All Shots')] + list(VideoAnalysis.SHOT_TYPES),
     })
@@ -1000,17 +1118,30 @@ def compare_analyses(request):
     metrics_a = _extract_session_metrics(analysis_a) if analysis_a else None
     metrics_b = _extract_session_metrics(analysis_b) if analysis_b else None
 
-    metric_specs = [
-        ('Hit Elbow Extension', 'hit_elbow', '°', 'higher'),
-        ('Pre-Hit Elbow Angle', 'pre_hit_elbow', '°', 'neutral'),
-        ('Follow-Through Elbow', 'follow_elbow', '°', 'neutral'),
-        ('Contact Above Head', 'contact_above_head_m', 'm', 'higher'),
-        ('Stance Width', 'stance_width_m', 'm', 'higher'),
-        ('Hip-Shoulder Twist', 'hip_shoulder_sep_deg', '°', 'higher'),
-        ('Total Shot Duration', 'total_duration_s', 's', 'neutral'),
-        ('Shuttle Launch Speed', 'shuttle_speed_kmh', ' km/h', 'higher'),
-        ('Attack Angle', 'attack_angle_deg', '°', 'neutral'),
-    ]
+    both_rally = bool(analysis_a and analysis_b and analysis_a.shot_type == 'game_analysis' and analysis_b.shot_type == 'game_analysis')
+    if both_rally:
+        metric_specs = [
+            ('Strokes in Rally', 'stroke_count', '', 'neutral'),
+            ('Rally Duration', 'rally_duration_s', 's', 'neutral'),
+            ('Rally Tempo', 'avg_stroke_interval_s', 's/shot', 'lower'),
+            ('Avg Shot Depth', 'avg_target_depth_m', 'm', 'higher'),
+            ('Deep Shot Share', 'deep_pct', '%', 'higher'),
+            ('Cross-Court Share', 'cross_pct', '%', 'higher'),
+            ('Court Travel', 'court_travel_m', 'm', 'neutral'),
+            ('Peak Rally Speed', 'shuttle_speed_kmh', ' km/h', 'higher'),
+        ]
+    else:
+        metric_specs = [
+            ('Hit Elbow Extension', 'hit_elbow', '°', 'higher'),
+            ('Pre-Hit Elbow Angle', 'pre_hit_elbow', '°', 'neutral'),
+            ('Follow-Through Elbow', 'follow_elbow', '°', 'neutral'),
+            ('Contact Above Head', 'contact_above_head_m', 'm', 'higher'),
+            ('Stance Width', 'stance_width_m', 'm', 'higher'),
+            ('Hip-Shoulder Twist', 'hip_shoulder_sep_deg', '°', 'higher'),
+            ('Total Shot Duration', 'total_duration_s', 's', 'neutral'),
+            ('Shuttle Launch Speed', 'shuttle_speed_kmh', ' km/h', 'higher'),
+            ('Attack Angle', 'attack_angle_deg', '°', 'neutral'),
+        ]
     comparison_rows = []
     if metrics_a and metrics_b:
         for label, key, unit, better_dir in metric_specs:
