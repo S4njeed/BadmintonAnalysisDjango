@@ -15,8 +15,8 @@ import numpy as np
 COURT_DIMENSIONS = {
     'full': (6.10, 13.40),         # Full doubles court (width x length)
     'half': (6.10, 6.70),          # Half court (net to back boundary)
-    'singles_full': (5.18, 13.40),
-    'singles_half': (5.18, 6.70),
+    'singles_full': (6.10, 13.40), # Inner singles landmarks anchored in full 6.10 x 13.40 BWF court
+    'singles_half': (6.10, 6.70),  # Inner singles half landmarks anchored in 6.10 x 6.70 BWF half court
     'doubles_front': (6.10, 1.98), # Front net to short service line
     'service_box': (3.05, 3.96),   # Single service box
     'left_rear_to_net': (6.10, 13.40),   # Partial-court calibration anchored to full 6.10 x 13.40 BWF court
@@ -37,29 +37,41 @@ BWF_LANDMARKS: Dict[str, Tuple[float, float]] = {
     'far_center_T': (3.05, 4.72),
     'far_right_short_srv': (6.10, 4.72),
     'net_post_left': (0.00, 6.70),
+    'net_singles_left': (0.46, 6.70),
     'net_center': (3.05, 6.70),
+    'net_singles_right': (5.64, 6.70),
     'net_post_right': (6.10, 6.70),
     'near_left_short_srv': (0.00, 8.68),
     'near_center_T': (3.05, 8.68),
     'near_right_short_srv': (6.10, 8.68),
     'near_left_back': (0.00, 13.40),
+    'near_left_singles_back': (0.46, 13.40),
     'near_center_back': (3.05, 13.40),
+    'near_right_singles_back': (5.64, 13.40),
     'near_right_back': (6.10, 13.40),
 }
 
 CALIBRATION_PRESETS: Dict[str, List[str]] = {
     'full': ['far_left_back', 'far_right_back', 'near_right_back', 'near_left_back'],
     'half': ['far_left_back', 'far_right_back', 'net_post_right', 'net_post_left'],
+    'singles_full': ['far_left_singles_back', 'far_right_singles_back', 'near_right_singles_back', 'near_left_singles_back'],
+    'singles_half': ['far_left_singles_back', 'far_right_singles_back', 'net_singles_right', 'net_singles_left'],
     'left_rear_to_net': ['far_left_back', 'net_post_left', 'far_center_T', 'far_center_back'],
     'right_rear_to_net': ['far_right_back', 'net_post_right', 'far_center_T', 'far_center_back'],
 }
 
 LANDMARK_LABELS: Dict[str, str] = {
     'far_left_back': 'Far-Left Outer Corner (0.0m, 0.0m)',
+    'far_left_singles_back': 'Far-Left Inner Singles Corner (0.46m, 0.0m)',
+    'far_right_singles_back': 'Far-Right Inner Singles Corner (5.64m, 0.0m)',
     'far_right_back': 'Far-Right Outer Corner (6.10m, 0.0m)',
     'near_right_back': 'Near-Right Outer Corner (6.10m, 13.40m)',
+    'near_right_singles_back': 'Near-Right Inner Singles Corner (5.64m, 13.40m)',
+    'near_left_singles_back': 'Near-Left Inner Singles Corner (0.46m, 13.40m)',
     'near_left_back': 'Near-Left Outer Corner (0.0m, 13.40m)',
     'net_post_left': 'Left Net Post Base (0.0m, 6.70m)',
+    'net_singles_left': 'Left Singles Net Point (0.46m, 6.70m)',
+    'net_singles_right': 'Right Singles Net Point (5.64m, 6.70m)',
     'net_post_right': 'Right Net Post Base (6.10m, 6.70m)',
     'far_center_T': 'Short Service Center T (3.05m, 4.72m)',
     'far_center_back': 'Back Boundary Center T (3.05m, 0.0m)',
@@ -472,13 +484,57 @@ def _detect_broadcast_mat_court_lines(frame: np.ndarray) -> Optional[Dict]:
         return None
 
     h_in.sort(key=lambda s: 0.5 * (s[1] + s[3]))
-    y_min = 0.5 * (h_in[0][1] + h_in[0][3])
-    y_max = 0.5 * (h_in[-1][1] + h_in[-1][3])
+
+    # Cluster horizontal segments into y-bands and reject discontinuous apron sponsor logos
+    y_bands: List[List[Tuple[float, float, float, float]]] = []
+    for s in h_in:
+        my = 0.5 * (s[1] + s[3])
+        if not y_bands:
+            y_bands.append([s])
+        else:
+            prev_y = float(np.mean([0.5 * (p[1] + p[3]) for p in y_bands[-1]]))
+            if abs(my - prev_y) <= 12.0:
+                y_bands[-1].append(s)
+            else:
+                y_bands.append([s])
+
+    # Compute horizontal white-line coverage across the middle 80% of [xl, xr] per band.
+    # Far baseline can be partially occluded by the net/far player (>=0.25); near baseline
+    # sits in full foreground view so discontinuous apron sponsor logos (<0.45) are rejected.
+    band_covs: List[Tuple[List[Tuple[float, float, float, float]], float, float]] = []
+    for band in y_bands:
+        band_y = float(np.mean([0.5 * (p[1] + p[3]) for p in band]))
+        xl = _line_x_at_y(l_line, band_y)
+        xr = _line_x_at_y(r_line, band_y)
+        if xl is None or xr is None or xr <= xl:
+            continue
+        span = xr - xl
+        x1_cov = max(0, int(round(xl + 0.10 * span)))
+        x2_cov = min(w, int(round(xr - 0.10 * span)))
+        y1_cov = max(0, int(round(band_y - 5.0)))
+        y2_cov = min(h, int(round(band_y + 6.0)))
+        if x2_cov <= x1_cov or y2_cov <= y1_cov:
+            continue
+        band_slice = line_mask[y1_cov:y2_cov, x1_cov:x2_cov]
+        coverage = float(np.mean(np.any(band_slice > 0, axis=0))) if band_slice.size else 0.0
+        band_covs.append((band, band_y, coverage))
+
+    top_cands = [item for item in band_covs if item[2] >= 0.25]
+    bot_cands = [item for item in band_covs if item[2] >= 0.45]
+    if top_cands and bot_cands and bot_cands[-1][1] > top_cands[0][1]:
+        t_segs, y_min, _ = top_cands[0]
+        b_segs, y_max, _ = bot_cands[-1]
+    else:
+        y_min = 0.5 * (h_in[0][1] + h_in[0][3])
+        y_max = 0.5 * (h_in[-1][1] + h_in[-1][3])
+        t_segs = [s for s in h_in if 0.5 * (s[1] + s[3]) <= y_min + 12.0]
+        b_segs = [s for s in h_in if 0.5 * (s[1] + s[3]) >= y_max - 12.0]
+
     if (y_max - y_min) < 0.20 * h:
         return None
 
-    t_line = _fit_line_from_segments([s for s in h_in if 0.5 * (s[1] + s[3]) <= y_min + 12.0])
-    b_line = _fit_line_from_segments([s for s in h_in if 0.5 * (s[1] + s[3]) >= y_max - 12.0])
+    t_line = _fit_line_from_segments(t_segs)
+    b_line = _fit_line_from_segments(b_segs)
 
     tl = _line_intersection(t_line, l_line)
     tr = _line_intersection(t_line, r_line)

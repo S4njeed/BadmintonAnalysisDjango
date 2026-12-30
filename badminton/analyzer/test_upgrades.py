@@ -1978,3 +1978,81 @@ class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
         )
         # Even without prev_box, bright shuttle differs from bg_gray
         self.assertTrue(tn.is_not_static_bg_small(curr_s, ref, bg, curr_shuttle_box, 512, 288))
+
+    def test_singles_full_maps_to_inner_bwf_sidelines_in_610_world(self):
+        from analyzer.services.court_calibration_service import resolve_landmark_world_points
+        from analyzer.services.court_world_3d_service import CourtWorld3D
+
+        pts_world = resolve_landmark_world_points("singles_full")
+        self.assertEqual(
+            pts_world,
+            [(0.46, 0.0), (5.64, 0.0), (5.64, 13.4), (0.46, 13.4)],
+        )
+        # Inner singles corners in image pixels
+        img_corners = [[690.0, 515.0], [1230.0, 515.0], [1480.0, 995.0], [440.0, 995.0]]
+        cw = CourtWorld3D(img_corners, (1080, 1920), court_region="singles_full")
+        self.assertEqual(cw.width_m, 6.10)
+        self.assertEqual(cw.length_m, 13.40)
+        # Right singles sideline corner maps to x_m = 5.64 (NOT 5.18)
+        x_m, y_m = cw.project_foot_to_court(1230.0, 515.0)
+        self.assertAlmostEqual(x_m, 5.64, delta=0.05)
+        self.assertAlmostEqual(y_m, 0.0, delta=0.05)
+
+    def test_detect_rally_strokes_final_shot_uses_floor_bounce_not_rebound_or_tail(self):
+        from analyzer.services.court_world_3d_service import CourtWorld3D
+        from analyzer.services.shuttle_trajectory_service import _find_final_floor_impact, detect_rally_strokes
+
+        img_corners = [[630.0, 512.0], [1290.0, 512.0], [1547.0, 995.0], [375.0, 995.0]]
+        cw = CourtWorld3D(img_corners, (1080, 1920), court_region="full")
+
+        # Simulate a clear descending from y=418 to bounce y=532, rebounding to y=519, plus walk-off tail
+        traj = [
+            {"frame_idx": 10, "timestamp": 0.40, "x": 960.0, "y": 800.0, "vx": 0.0, "vy": -400.0, "speed_px_s": 400.0},
+            {"frame_idx": 15, "timestamp": 0.60, "x": 960.0, "y": 600.0, "vx": 0.0, "vy": -1000.0, "speed_px_s": 1000.0},
+            {"frame_idx": 20, "timestamp": 0.80, "x": 960.0, "y": 460.0, "vx": 200.0, "vy": 600.0, "speed_px_s": 632.0},
+            {"frame_idx": 24, "timestamp": 0.96, "x": 1245.0, "y": 420.0, "vx": 300.0, "vy": 500.0, "speed_px_s": 583.0},
+            {"frame_idx": 28, "timestamp": 1.12, "x": 1247.0, "y": 490.0, "vx": 10.0, "vy": 440.0, "speed_px_s": 440.0},
+            {"frame_idx": 30, "timestamp": 1.20, "x": 1247.0, "y": 532.0, "vx": 0.0, "vy": 525.0, "speed_px_s": 525.0},
+            {"frame_idx": 32, "timestamp": 1.28, "x": 1241.0, "y": 519.0, "vx": -75.0, "vy": -162.0, "speed_px_s": 179.0},
+        ]
+        impact = _find_final_floor_impact(traj, 3)
+        self.assertEqual(impact["frame_idx"], 30)
+        self.assertAlmostEqual(impact["y"], 532.0)
+
+        # With a dead-gap walk-off tail, detect_rally_strokes trims it and projects bounce frame 30
+        traj_with_tail = list(traj) + [
+            {"frame_idx": 60, "timestamp": 2.40, "x": 700.0, "y": 900.0, "vx": -100.0, "vy": 100.0, "speed_px_s": 141.0},
+            {"frame_idx": 62, "timestamp": 2.48, "x": 690.0, "y": 910.0, "vx": -100.0, "vy": 100.0, "speed_px_s": 141.0},
+        ]
+        rally = detect_rally_strokes(traj_with_tail, player_tracks=None, court_world=cw, fps=25.0, min_gap_sec=0.25)
+        self.assertGreaterEqual(rally["stroke_count"], 1)
+        expected_land = cw.project_pixel_at_height(1247.0, 532.0, z_m=0.0)
+        actual_land = rally["strokes"][-1]["landing_point"]
+        self.assertAlmostEqual(actual_land["x_m"], expected_land[0], delta=0.05)
+        self.assertAlmostEqual(actual_land["y_m"], expected_land[1], delta=0.05)
+        self.assertLess(rally["rally_duration_s"], 1.5)
+
+    def test_broadcast_mat_detector_ignores_apron_sponsor_text(self):
+        from analyzer.services.court_calibration_service import detect_white_line_court
+
+        h, w = 720, 1280
+        frame = np.full((h, w, 3), (35, 35, 35), dtype=np.uint8)
+        # Draw red broadcast mat trapezoid
+        mat_poly = np.array([[360, 320], [920, 320], [1160, 710], [120, 710]], dtype=np.int32)
+        cv2.fillConvexPoly(frame, mat_poly, (60, 50, 225))
+        # Paint real full-width white court lines inside the mat (far baseline y=340, near baseline y=660)
+        court_poly = np.array([[420, 340], [860, 340], [1035, 660], [245, 660]], dtype=np.int32)
+        cv2.polylines(frame, [court_poly], True, (255, 255, 255), 3)
+        cv2.line(frame, (345, 480), (935, 480), (255, 255, 255), 2)
+        # Paint discontinuous white sponsor logo bars on the near apron (y=685)
+        cv2.rectangle(frame, (260, 682), (420, 688), (255, 255, 255), -1)
+        cv2.rectangle(frame, (860, 682), (1020, 688), (255, 255, 255), -1)
+
+        det = detect_white_line_court(frame)
+        self.assertTrue(det["detected"])
+        self.assertEqual(det["method"], "broadcast_mat_lines")
+        corners = det["corners"]
+        top_y = 0.5 * (corners[0][1] + corners[1][1])
+        bot_y = 0.5 * (corners[2][1] + corners[3][1])
+        self.assertLess(abs(top_y - 340.0), 12.0)
+        self.assertLess(abs(bot_y - 660.0), 12.0)

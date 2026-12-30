@@ -722,6 +722,45 @@ def _compute_arc_height_px(
     return round(float(max_rise), 1)
 
 
+def _find_final_floor_impact(
+    traj: Sequence[Dict[str, Any]],
+    stroke_traj_idx: int,
+) -> Dict[str, Any]:
+    """
+    Find the first floor-impact point (local downward maximum of image Y)
+    following the final stroke, avoiding post-bounce airborne rebound frames.
+    """
+    if not traj:
+        raise ValueError("traj must not be empty")
+    start_idx = max(0, min(len(traj) - 1, int(stroke_traj_idx)))
+    tail = list(traj[start_idx + 1 :])
+    if not tail:
+        return traj[-1]
+    if len(tail) == 1:
+        return tail[0]
+
+    y_start = float(traj[start_idx]["y"])
+    peak_idx = 0
+    peak_y = float(tail[0]["y"])
+    descending = peak_y > y_start + 5.0
+
+    for k in range(1, len(tail)):
+        yk = float(tail[k]["y"])
+        if yk >= peak_y - 2.0:
+            if yk > peak_y:
+                peak_y = yk
+                peak_idx = k
+            if peak_y >= y_start + 15.0 or (peak_y >= float(tail[0]["y"]) + 15.0) or k >= 2:
+                descending = True
+        elif descending and peak_y >= float(tail[0]["y"]) + 15.0 and yk < peak_y - 2.0:
+            # First upward rebound after sustained downward descent -> impact was peak_idx
+            return tail[peak_idx]
+
+    if descending:
+        return tail[peak_idx]
+    return tail[-1]
+
+
 def detect_rally_strokes(
     smoothed_traj: Sequence[Dict[str, Any]],
     player_tracks: Optional[Sequence[Dict[str, Any]]] = None,
@@ -1095,8 +1134,8 @@ def detect_rally_strokes(
             if landing_xy is None:
                 landing_xy = _proj_air(next_item["x"], next_item["y"], z_m=1.6)
         else:
-            last_pt = smoothed_traj[-1]
-            landing_xy = _proj_air(float(last_pt["x"]), float(last_pt["y"]), z_m=0.0)
+            impact_pt = _find_final_floor_impact(traj, int(item.get("traj_idx", len(traj) - 1)))
+            landing_xy = _proj_air(float(impact_pt["x"]), float(impact_pt["y"]), z_m=0.0)
         landing_pt = {"x_m": landing_xy[0], "y_m": landing_xy[1]} if landing_xy is not None else None
 
         origin_depth_m = round(abs(origin_xy[1] - half_len), 2) if origin_xy is not None else None
@@ -1180,7 +1219,7 @@ def detect_rally_strokes(
         })
 
     rally_dur = round(
-        max(0.0, float(smoothed_traj[-1]["timestamp"]) - float(smoothed_traj[0]["timestamp"])),
+        max(0.0, float(traj[-1]["timestamp"]) - float(traj[0]["timestamp"])),
         2,
     )
     return {
