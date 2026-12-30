@@ -235,3 +235,38 @@ class SecurityHardeningTests(TestCase):
             body_low = resp.content.decode("utf-8", errors="ignore").lower()
             for token in forbidden:
                 self.assertNotIn(token, body_low, f"Leaked '{token}' in {url}")
+
+    def test_signup_preserves_safe_next_and_blocks_open_redirect(self):
+        # GET carries next into hidden input and Log In link
+        get_resp = self.client.get(reverse("signup") + "?next=/upload/?shot_type=smash")
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertContains(get_resp, 'name="next" value="/upload/?shot_type=smash"')
+        self.assertContains(get_resp, '?next=/upload/%3Fshot_type%3Dsmash')
+        self.assertContains(get_resp, '<h1 class="h4 mb-0">Sign Up</h1>')
+
+        # Valid relative next redirects after signup
+        safe_resp = self.client.post(
+            reverse("signup"),
+            {
+                "username": "next_safe_user",
+                "email": "safe@example.com",
+                "password1": "StrongTestPassword!99",
+                "password2": "StrongTestPassword!99",
+                "next": "/upload/?shot_type=smash",
+            },
+        )
+        self.assertRedirects(safe_resp, "/upload/?shot_type=smash", fetch_redirect_response=False)
+
+        # Logout and test unsafe external next falls back safely to home
+        self.client.logout()
+        unsafe_resp = self.client.post(
+            reverse("signup"),
+            {
+                "username": "next_unsafe_user",
+                "email": "unsafe@example.com",
+                "password1": "StrongTestPassword!99",
+                "password2": "StrongTestPassword!99",
+                "next": "https://evil.example/phish",
+            },
+        )
+        self.assertRedirects(unsafe_resp, reverse("analyzer:home"), fetch_redirect_response=False)

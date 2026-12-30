@@ -1,256 +1,888 @@
 {% extends 'analyzer/base.html' %}
 
-{% block title %}Home - Smart Badminton Coach{% endblock %}
+{% block meta_description %}KineticPoseAI — upload badminton practice clips or match rallies for 3D joint angles, shuttle speed, BWF court landing zones, and frame-by-frame coaching.{% endblock %}
+{% block title %}Home - KineticPoseAI{% endblock %}
+
+{% block extra_css %}
+<style>
+    /* Split Two-Tone Hero Stage (zero inner bordered cards) */
+    .kp-hero-shell {
+        border-radius: 0.85rem;
+        overflow: hidden;
+        border: 1px solid rgba(252, 255, 239, 0.30);
+        box-shadow: 0 14px 32px rgba(15, 23, 42, 0.22);
+    }
+
+    .kp-hero-left {
+        position: relative;
+        background-color: var(--kp-maroon);
+        color: #FFFFFF;
+        padding: 2rem 2rem 1.85rem;
+        overflow: hidden;
+    }
+
+    .kp-hero-court-bg {
+        position: absolute;
+        right: -40px;
+        bottom: -60px;
+        width: 320px;
+        height: auto;
+        opacity: 0.09;
+        pointer-events: none;
+    }
+
+    .kp-hero-left > *:not(.kp-hero-court-bg) {
+        position: relative;
+        z-index: 1;
+    }
+
+    .kp-hero-title {
+        font-size: clamp(2rem, 3.6vw, 2.85rem);
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        line-height: 1.09;
+        color: #FFFFFF;
+        text-wrap: balance;
+    }
+
+    .kp-hero-copy {
+        max-width: 50ch;
+        font-size: 1.03rem;
+        line-height: 1.5;
+        color: var(--kp-cream);
+        text-wrap: pretty;
+    }
+
+    .kp-hero-limits {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.3rem 0.85rem;
+        font-size: 0.84rem;
+        color: var(--kp-rose-soft);
+        line-height: 1.4;
+    }
+
+    @media (min-width: 576px) {
+        .kp-hero-limits > span:not(:last-child)::after {
+            content: "\00b7";
+            margin-left: 0.85rem;
+            opacity: 0.55;
+        }
+    }
+
+    @media (max-width: 575.98px) {
+        .kp-hero-court-bg {
+            opacity: 0.035;
+        }
+    }
+
+    .kp-btn-hero-primary {
+        background-color: var(--kp-cream);
+        border: 1px solid var(--kp-cream);
+        color: var(--kp-maroon);
+        font-weight: 600;
+        transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .kp-btn-hero-primary:hover,
+    .kp-btn-hero-primary:focus-visible,
+    .kp-btn-hero-primary:active {
+        background-color: #FFFFFF;
+        border-color: #FFFFFF;
+        color: #54282B;
+        transform: translateY(-1px);
+        box-shadow: 0 4px 12px rgba(15, 23, 42, 0.24);
+    }
+
+    .kp-btn-hero-outline {
+        color: var(--kp-cream);
+        background-color: transparent;
+        border: 1px solid var(--kp-cream);
+        transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+    }
+
+    .kp-btn-hero-outline:hover,
+    .kp-btn-hero-outline:focus-visible,
+    .kp-btn-hero-outline:active {
+        background-color: var(--kp-cream);
+        color: var(--kp-maroon);
+        border-color: var(--kp-cream);
+    }
+
+    /* Flush Edge-to-Edge Interactive Telemetry Stage */
+    .kp-hero-right {
+        background-color: #132623;
+        color: #f8fafc;
+        padding: 1.4rem 1.5rem 1.35rem;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+    }
+
+    .kp-telemetry-label {
+        font-size: 0.74rem;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #9CC3BA;
+        font-weight: 600;
+    }
+
+    .kp-telemetry-value {
+        font-size: 1.15rem;
+        font-weight: 700;
+        color: #FFFFFF;
+        line-height: 1.25;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .kp-telemetry-sub {
+        font-size: 0.84rem;
+        color: #D9E6E2;
+        line-height: 1.38;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .kp-mode-tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+    }
+
+    .kp-mode-tab {
+        appearance: none;
+        background-color: transparent;
+        color: #E2ECE9;
+        border: 1px solid rgba(252, 255, 239, 0.25);
+        border-radius: 999px;
+        padding: 0.28rem 0.78rem;
+        font-size: 0.8rem;
+        font-weight: 600;
+        line-height: 1.35;
+        cursor: pointer;
+        transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+
+    .kp-mode-tab:hover,
+    .kp-mode-tab:focus-visible {
+        border-color: var(--kp-cream);
+        color: #FFFFFF;
+    }
+
+    .kp-mode-tab.is-active {
+        background-color: var(--kp-teal);
+        border-color: #7FA59D;
+        color: var(--kp-cream);
+    }
+
+    @keyframes kp-draw-path {
+        from { stroke-dashoffset: var(--arc-len, 320); }
+        to { stroke-dashoffset: 0; }
+    }
+
+    .kp-shot-arc {
+        stroke-dasharray: var(--arc-len, 320);
+        stroke-dashoffset: 0;
+    }
+
+    .kp-shot-arc.is-animating {
+        animation: kp-draw-path 0.55s ease-out both;
+    }
+
+    .kp-preview-footer {
+        border-top: 1px solid rgba(252, 255, 239, 0.14);
+        padding: 0.9rem 0 0;
+        margin-top: 0.65rem;
+    }
+
+    .kp-court-legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.3rem 0.8rem;
+        font-size: 0.76rem;
+        color: #D9E6E2;
+    }
+
+    .kp-legend-dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        margin-right: 0.3rem;
+        vertical-align: middle;
+        border: 1px solid #f8fafc;
+    }
+
+    .kp-preview-cta {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        color: var(--kp-cream);
+        font-size: 0.84rem;
+        font-weight: 600;
+        text-decoration: none;
+        border-bottom: 1px solid rgba(252, 255, 239, 0.4);
+        padding-bottom: 1px;
+        transition: border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .kp-preview-cta:hover,
+    .kp-preview-cta:focus-visible {
+        color: #FFFFFF;
+        border-bottom-color: #FFFFFF;
+    }
+
+    /* Signature Green-Header Cream Surfaces */
+    .kp-surface {
+        background-color: var(--kp-cream);
+        color: var(--kp-ink);
+        border: 1px solid var(--kp-teal);
+        border-radius: 0.65rem;
+        overflow: hidden;
+        padding: 0;
+    }
+
+    .kp-surface-header {
+        background-color: var(--kp-teal);
+        color: var(--kp-cream);
+        padding: 0.65rem 1.35rem;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 0.5rem;
+    }
+
+    .kp-surface-header h2 {
+        font-size: 1.02rem;
+        font-weight: 700;
+        color: var(--kp-cream);
+        margin: 0;
+        letter-spacing: -0.01em;
+    }
+
+    .kp-surface-header a {
+        color: var(--kp-cream);
+        font-size: 0.85rem;
+        font-weight: 600;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+    }
+
+    .kp-surface-header a:hover,
+    .kp-surface-header a:focus-visible {
+        color: #FFFFFF;
+    }
+
+    .kp-surface-header-note {
+        font-size: 0.84rem;
+        color: #EBF2EE;
+    }
+
+    .kp-surface-body {
+        padding: 1.15rem 1.35rem;
+    }
+
+    .kp-surface-copy {
+        color: var(--kp-muted);
+        font-size: 0.93rem;
+        line-height: 1.48;
+        text-wrap: pretty;
+    }
+
+    .kp-recent-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 0.5rem 0.85rem;
+        padding: 0.6rem 0;
+        border-bottom: 1px solid rgba(68, 101, 95, 0.18);
+        text-decoration: none;
+        color: var(--kp-slate-900);
+        transition: color 0.15s ease;
+    }
+
+    .kp-recent-row:last-child {
+        border-bottom: none;
+        padding-bottom: 0;
+    }
+
+    .kp-recent-row:hover {
+        color: var(--kp-teal);
+    }
+
+    .kp-recent-title-wrap {
+        min-width: 0;
+        flex: 1 1 auto;
+    }
+
+    .kp-recent-title {
+        font-size: 0.95rem;
+        overflow-wrap: anywhere;
+    }
+
+    /* Bold Forest-Teal Workflow Band (breaks card monotony) */
+    .kp-workflow-band {
+        background-color: #2E4A45;
+        color: var(--kp-cream);
+        border: 1px solid rgba(252, 255, 239, 0.30);
+        border-radius: 0.75rem;
+        padding: 1.4rem 1.6rem;
+    }
+
+    .kp-workflow-band h2 {
+        font-size: 1.1rem;
+        font-weight: 700;
+        color: var(--kp-cream);
+        letter-spacing: -0.01em;
+    }
+
+    .kp-step-num {
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background-color: rgba(252, 255, 239, 0.16);
+        border: 1px solid rgba(252, 255, 239, 0.35);
+        color: var(--kp-cream);
+        font-size: 0.85rem;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .kp-step-title {
+        font-size: 0.96rem;
+        font-weight: 700;
+        color: #FFFFFF;
+    }
+
+    .kp-workflow-copy {
+        color: #EBF2EE;
+        font-size: 0.9rem;
+        line-height: 1.48;
+        text-wrap: pretty;
+    }
+
+    .kp-workflow-divider {
+        border-top: 1px solid rgba(252, 255, 239, 0.18);
+        padding-top: 0.9rem;
+        margin-top: 1.1rem;
+    }
+
+    /* Interactive Mode Tiles */
+    .kp-mode-tile {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        height: 100%;
+        padding: 0.95rem 1rem;
+        border-radius: 0.55rem;
+        border: 1px solid rgba(68, 101, 95, 0.25);
+        background-color: #ffffff;
+        color: var(--kp-slate-900);
+        text-decoration: none;
+        transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+    }
+
+    .kp-mode-tile:hover,
+    .kp-mode-tile:focus-visible {
+        background-color: var(--kp-cream-subtle);
+        border-color: var(--kp-teal);
+        color: var(--kp-slate-900);
+        transform: translateY(-2px);
+    }
+
+    .kp-mode-tile-title {
+        font-size: 0.95rem;
+        font-weight: 700;
+        color: var(--kp-slate-900);
+    }
+
+    .kp-mode-count {
+        font-size: 0.76rem;
+        font-weight: 600;
+        color: var(--kp-teal);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .kp-mode-list {
+        font-size: 0.86rem;
+        color: var(--kp-muted);
+        line-height: 1.45;
+        margin-bottom: 0;
+        text-wrap: pretty;
+    }
+
+    .kp-inline-link {
+        color: var(--kp-teal);
+        font-weight: 600;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+    }
+
+    .kp-inline-link:hover {
+        color: var(--kp-teal-hover);
+    }
+
+    @media (max-width: 767.98px) {
+        .kp-action-btn,
+        .kp-mode-tab {
+            min-height: 44px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .kp-mode-tab {
+            padding: 0.45rem 0.9rem;
+        }
+        .kp-preview-cta {
+            min-height: 44px;
+            display: inline-flex;
+            align-items: center;
+        }
+        .kp-action-btn {
+            padding-left: 0.95rem;
+            padding-right: 0.95rem;
+        }
+    }
+
+    #tutorialModal .modal-content {
+        background-color: var(--kp-cream);
+        border: 1px solid var(--kp-teal);
+        color: var(--kp-slate-900);
+    }
+    #tutorialModal .modal-header {
+        background-color: var(--kp-teal);
+        color: var(--kp-cream);
+        border-bottom: 1px solid var(--kp-teal-hover);
+    }
+    #tutorialModal .btn-close {
+        filter: invert(1) grayscale(100%) brightness(200%);
+    }
+    #tutorialModal .accordion-button {
+        background-color: var(--kp-cream-subtle);
+        color: var(--kp-slate-900);
+    }
+    #tutorialModal .accordion-button:not(.collapsed) {
+        color: var(--kp-cream);
+        background-color: var(--kp-teal);
+    }
+    #tutorialModal .accordion-button:not(.collapsed)::after {
+        filter: brightness(0) invert(1);
+    }
+    #tutorialModal .accordion-button:focus {
+        box-shadow: 0 0 0 0.25rem rgba(68, 101, 95, 0.35);
+        border-color: var(--kp-teal);
+    }
+    #tutorialModal .accordion-item {
+        border: 1px solid #cbd5e1;
+        margin-bottom: -1px;
+    }
+    #tutorialModal .accordion-body {
+        background-color: var(--kp-cream);
+    }
+    #tutorialModal .modal-footer {
+        background-color: var(--kp-cream-subtle);
+        border-top: 1px solid #cbd5e1;
+        padding: 0.75rem 1rem;
+    }
+</style>
+{% endblock %}
 
 {% block content %}
-<div class="text-center mb-3">
-    <h1 class="display-4 mb-3" style="font-weight: bold; background-color: rgba(157, 88, 92, 0.7); padding: 5px 10px; border-radius: 5px; display: inline-block;">🏸 KineticPoseAI Badminton Form Analyzer</h1>
-    <p class="lead" style="background-color: rgba(157, 88, 92, 0.7); padding: 5px 10px; border-radius: 5px; display: inline-block;">
-        Use AI-powered pose estimation to analyze and improve your badminton techniques
-    </p>
-    <div class="mt-2">
-        <a href="{% url 'analyzer:upload_video' %}" class="btn btn-primary btn-lg">
-            <i class="fas fa-upload me-2"></i> Upload Video
-        </a>
-        <button type="button" class="btn btn-primary btn-lg ms-2" data-bs-toggle="modal" data-bs-target="#tutorialModal">
-            <i class="fas fa-question-circle me-2"></i> View Tutorial
-        </button>
-    </div>
-</div>
-
-<div class="row">
-    <div class="col-md-6">
-        <div class="card mb-2">
-            <div class="card-header bg-primary text-white">
-                <h5 class="mb-0">How It Works</h5>
+<!-- Split Two-Tone Hero: Offer + Interactive BWF Court Preview -->
+<section class="kp-hero-shell mb-3">
+    <div class="row g-0 align-items-stretch">
+        <div class="col-lg-7 kp-hero-left d-flex flex-column justify-content-center">
+            <!-- Subtle decorative court-line texture -->
+            <svg class="kp-hero-court-bg" viewBox="0 0 220 320" fill="none" stroke="#FCFFEF" stroke-width="2" aria-hidden="true">
+                <rect x="8" y="8" width="204" height="304"/>
+                <line x1="24" y1="8" x2="24" y2="312"/>
+                <line x1="196" y1="8" x2="196" y2="312"/>
+                <line x1="8" y1="30" x2="212" y2="30"/>
+                <line x1="8" y1="160" x2="212" y2="160" stroke-dasharray="6,6"/>
+                <line x1="8" y1="112" x2="212" y2="112"/>
+                <line x1="8" y1="208" x2="212" y2="208"/>
+                <line x1="110" y1="8" x2="110" y2="112"/>
+                <line x1="110" y1="208" x2="110" y2="312"/>
+            </svg>
+            <h1 class="kp-hero-title mb-3">Analyze badminton shots and rallies from one camera</h1>
+            <p class="kp-hero-copy mb-4">
+                Upload a practice clip or match rally to measure 3D joint angles, shuttle speed, and court landing zones with frame-by-frame review.
+            </p>
+            <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                {% if user.is_authenticated %}
+                <a href="{% url 'analyzer:upload_video' %}" class="btn btn-lg kp-btn-hero-primary">
+                    <i class="fas fa-upload me-2" aria-hidden="true"></i>Upload video
+                </a>
+                {% else %}
+                <a href="{% url 'login' %}?next={% url 'analyzer:upload_video' %}" class="btn btn-lg kp-btn-hero-primary">
+                    <i class="fas fa-sign-in-alt me-2" aria-hidden="true"></i>Log in to upload
+                </a>
+                {% endif %}
+                <button type="button" class="btn btn-lg kp-btn-hero-outline" data-bs-toggle="modal" data-bs-target="#tutorialModal">
+                    <i class="fas fa-book-open me-2" aria-hidden="true"></i>Shot tutorial
+                </button>
             </div>
-            <div class="card-body">
-                <ol class="mb-0">
-                    <li class="mb-2">Upload a video (MP4, MOV, AVI, MKV, or WEBM)</li>
-                    <li class="mb-2">Select from 29 badminton shot variations (serves, smashes, clears, drops, net play, drives, lifts &amp; defense) or Game / Match Analysis</li>
-                    <li class="mb-2">Choose Dominant Hand (Right, Left, or Auto-Detect) and optional 3D Court World</li>
-                    <li class="mb-2">3D pose estimation and high-speed shuttle tracking capture your swing and flight trajectory</li>
-                    <li>Review AI coaching cues, track Progress Trends, and compare sessions side-by-side</li>
-                </ol>
-            </div>
-        </div>
-
-        <div class="card">
-            <div class="card-header bg-primary text-white">
-                <h5 class="mb-0">Tips for Best Results</h5>
-            </div>
-            <div class="card-body">
-                <ul class="mb-0">
-                    <li class="mb-2">Record from a side angle to capture form clearly</li>
-                    <li class="mb-2">Ensure good lighting for better analysis</li>
-                    <li class="mb-2">Keep the player centered in the frame</li>
-                    <li class="mb-2">If possible, use slow-motion footage for more detailed analysis</li>
-                    <li>For long videos, use higher frame skip values to speed up processing</li>
-                </ul>
+            <div class="kp-hero-limits">
+                <span class="text-nowrap">MP4, MOV, AVI, MKV, or WEBM</span>
+                <span class="text-nowrap">Up to 100 MB</span>
+                <span class="text-nowrap">Processed locally</span>
+                {% if not user.is_authenticated %}
+                <span class="text-nowrap">Account required to upload</span>
+                {% endif %}
             </div>
         </div>
-        
-    </div>
-    
-    <div class="col-md-6">
-        <div class="card mb-2">
-            <div class="card-header bg-primary text-white">
-                <h5 class="mb-0">Recent Analyses</h5>
-            </div>
-            <div class="card-body">
-                {% if recent_analyses %}
-                    <p class="small text-muted mb-2">Your three most recent completed analyses:</p>
-                    <div class="list-group">
-                        {% for analysis in recent_analyses %}
-                            <a href="{% url 'analyzer:analysis_detail' analysis.id %}" class="list-group-item list-group-item-action">
-                                <div class="d-flex w-100 justify-content-between">
-                                    <h6 class="mb-1">{{ analysis.title|default:"Analysis" }} #{{ analysis.id }}</h6>
-                                    <small class="text-muted">{{ analysis.created_at|date:"M d, Y" }}</small>
+
+        <div class="col-lg-5">
+            <div class="kp-hero-right">
+                <div>
+                    <div class="d-flex flex-wrap justify-content-between align-items-baseline gap-2 mb-2">
+                        <span class="fw-semibold" style="font-size: 0.9rem; color: #FFFFFF;">Sample mode preview</span>
+                        <span style="font-size: 0.78rem; color: #9CC3BA;">BWF 6.10 m &times; 13.40 m</span>
+                    </div>
+
+                    <div class="kp-mode-tabs mb-3" role="tablist" aria-label="Preview shot mode on court">
+                        <button type="button" id="tab-smash" class="kp-mode-tab is-active" role="tab" aria-selected="true" aria-controls="heroModePanel" tabindex="0" data-mode="smash">Smash</button>
+                        <button type="button" id="tab-clear" class="kp-mode-tab" role="tab" aria-selected="false" aria-controls="heroModePanel" tabindex="-1" data-mode="clear">Clear</button>
+                        <button type="button" id="tab-drop" class="kp-mode-tab" role="tab" aria-selected="false" aria-controls="heroModePanel" tabindex="-1" data-mode="drop">Drop</button>
+                        <button type="button" id="tab-rally" class="kp-mode-tab" role="tab" aria-selected="false" aria-controls="heroModePanel" tabindex="-1" data-mode="rally">Rally</button>
+                    </div>
+
+                    <div id="heroModePanel" role="tabpanel" aria-labelledby="tab-smash" class="d-flex flex-column justify-content-between flex-grow-1">
+                        <div class="d-flex flex-column flex-sm-row align-items-start align-items-sm-center gap-3">
+                            <svg id="heroCourtSvg" viewBox="0 0 152 334" role="img" aria-label="Sample top-down badminton court showing a forehand smash path from near rear court steeply into far midcourt" class="mx-auto mx-sm-0" style="width: 120px; height: auto; flex-shrink: 0; background: #166534; border-radius: 4px; outline: 2px solid #f8fafc; outline-offset: -2px;">
+                                <rect x="0" y="0" width="152" height="334" fill="none" stroke="#ffffff" stroke-width="2"/>
+                                <line x1="12" y1="0" x2="12" y2="334" stroke="#ffffff" stroke-width="1"/>
+                                <line x1="140" y1="0" x2="140" y2="334" stroke="#ffffff" stroke-width="1"/>
+                                <line x1="0" y1="19" x2="152" y2="19" stroke="#ffffff" stroke-width="1"/>
+                                <line x1="0" y1="315" x2="152" y2="315" stroke="#ffffff" stroke-width="1"/>
+                                <line x1="0" y1="167" x2="152" y2="167" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="4,3"/>
+                                <line x1="0" y1="118" x2="152" y2="118" stroke="#ffffff" stroke-width="1"/>
+                                <line x1="0" y1="216" x2="152" y2="216" stroke="#ffffff" stroke-width="1"/>
+                                <line x1="76" y1="0" x2="76" y2="118" stroke="#ffffff" stroke-width="1"/>
+                                <line x1="76" y1="216" x2="76" y2="334" stroke="#ffffff" stroke-width="1"/>
+                                <!-- Dynamic highlight zone -->
+                                <rect id="heroCourtZone" x="88" y="66" width="52" height="52" rx="4" fill="#f59e0b" fill-opacity="0.28" stroke="#fbbf24" stroke-width="1.2" stroke-dasharray="3,2"/>
+                                <!-- Dynamic shot paths -->
+                                <path id="heroShotPath1" class="kp-shot-arc" d="M 118 286 Q 112 190 114 96" fill="none" stroke="#fbbf24" stroke-width="2.5" stroke-linecap="round"/>
+                                <path id="heroShotPath2" class="kp-shot-arc" d="" fill="none" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round" style="display: none;"/>
+                                <!-- Dynamic markers -->
+                                <circle id="heroOriginDot" cx="118" cy="286" r="5.5" fill="#FCFFEF" stroke="#0f172a" stroke-width="1.4"/>
+                                <circle id="heroMidDot" cx="120" cy="246" r="5" fill="#38bdf8" stroke="#f8fafc" stroke-width="1.6" style="display: none;"/>
+                                <circle id="heroTargetDot" cx="114" cy="96" r="5.5" fill="#f59e0b" stroke="#f8fafc" stroke-width="1.6"/>
+                            </svg>
+
+                            <div class="d-flex flex-column gap-2 flex-grow-1" style="min-width: 0;">
+                                <div>
+                                    <div class="kp-telemetry-label" id="heroMetricLabel">Target elbow</div>
+                                    <div class="kp-telemetry-value" id="heroMetricValue">165&deg; at contact</div>
+                                    <div class="kp-telemetry-sub" id="heroMetricPhases">90&deg; &rarr; 165&deg; &rarr; 150&deg;</div>
                                 </div>
-                                <p class="mb-1">Shot Type: {{ analysis.get_shot_type_display }}</p>
+                                <div>
+                                    <div class="kp-telemetry-label">Target zone</div>
+                                    <div class="kp-telemetry-sub fw-semibold text-white" id="heroZoneText">Steep midcourt</div>
+                                </div>
+                                <div>
+                                    <div class="kp-telemetry-label">Measured focus</div>
+                                    <div class="kp-telemetry-sub" id="heroFocusText">Downward attack angle and launch speed.</div>
+                                </div>
+                                <div class="kp-court-legend pt-1">
+                                    <span><span id="heroLegendOriginDot" class="kp-legend-dot" style="background-color: #FCFFEF; border-color: #9CC3BA;" aria-hidden="true"></span>Origin</span>
+                                    <span id="heroLegendMidItem" style="display: none;"><span id="heroLegendMidDot" class="kp-legend-dot" style="background-color: #38bdf8;" aria-hidden="true"></span>Mid-rally</span>
+                                    <span><span id="heroLegendTargetDot" class="kp-legend-dot" style="background-color: #f59e0b;" aria-hidden="true"></span><span id="heroLegendTargetLabel">Target</span></span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="kp-preview-footer">
+                            {% if user.is_authenticated %}
+                            <a id="heroModeCta" href="{% url 'analyzer:upload_video' %}?shot_type=smash" class="kp-preview-cta">
+                                <span id="heroModeCtaText">Open Forehand Smash in Upload</span>
+                                <i class="fas fa-arrow-right" aria-hidden="true"></i>
                             </a>
+                            {% else %}
+                            <a id="heroModeCta" href="{% url 'login' %}?next={% url 'analyzer:upload_video' %}%3Fshot_type%3Dsmash" class="kp-preview-cta">
+                                <span id="heroModeCtaText">Log in to open Forehand Smash</span>
+                                <i class="fas fa-arrow-right" aria-hidden="true"></i>
+                            </a>
+                            {% endif %}
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Band 1: Workspace (Signature Green Headers + Cream Body) -->
+<section class="row g-3 mb-3">
+    <div class="col-lg-7">
+        <div class="kp-surface h-100 d-flex flex-column">
+            <div class="kp-surface-header">
+                <h2><i class="fas fa-history me-2" aria-hidden="true"></i>Your recent analyses</h2>
+                {% if user.is_authenticated and recent_items %}
+                <a href="{% url 'analyzer:analysis_history' %}">View all history</a>
+                {% endif %}
+            </div>
+            <div class="kp-surface-body flex-grow-1 d-flex flex-column">
+                {% if user.is_authenticated %}
+                    {% if recent_items %}
+                    <div>
+                        {% for item in recent_items %}
+                        <a href="{% url 'analyzer:analysis_detail' item.analysis.id %}" class="kp-recent-row flex-column flex-sm-row align-items-start align-items-sm-center">
+                            <div class="kp-recent-title-wrap">
+                                <div class="fw-semibold kp-recent-title">{{ item.analysis.title|default:"Analysis" }} #{{ item.analysis.id }}</div>
+                                <div style="font-size: 0.84rem; color: var(--kp-muted);">{{ item.analysis.get_shot_type_display }}</div>
+                            </div>
+                            <div class="d-flex align-items-center gap-2 flex-shrink-0">
+                                <span class="badge {{ item.status_cls }}">{{ item.status_label }}</span>
+                                <span style="font-size: 0.83rem; color: var(--kp-muted); font-variant-numeric: tabular-nums;">{{ item.analysis.created_at|date:"M d, Y" }}</span>
+                            </div>
+                        </a>
                         {% endfor %}
                     </div>
-                    <div class="text-center mt-3">
-                        <a href="{% url 'analyzer:analysis_history' %}" class="btn btn-outline-primary btn-sm">
-                            View All Analyses
-                        </a>
+                    {% else %}
+                    <div class="my-auto">
+                        <p class="kp-surface-copy mb-0">No saved analyses yet. Use <strong>Upload video</strong> above to analyze your first clip or rally.</p>
                     </div>
+                    {% endif %}
                 {% else %}
-                    <div class="text-center py-4">
-                        <p class="text-muted mb-0">No analyses yet. Upload a video to get started!</p>
+                    <div class="my-auto">
+                        <p class="kp-surface-copy mb-0"><a href="{% url 'login' %}" class="kp-inline-link">Log in</a> or <a href="{% url 'signup' %}" class="kp-inline-link">create an account</a> to view saved analyses, monitor active runs, and pick up where you left off.</p>
                     </div>
                 {% endif %}
             </div>
         </div>
-        
-        
-        <div class="card mt-2">
-            <div class="card-header bg-primary text-white">
-                <h5 class="mb-0">Supported Analysis Modes</h5>
+    </div>
+    <div class="col-lg-5">
+        <div class="kp-surface h-100 d-flex flex-column">
+            <div class="kp-surface-header">
+                <h2><i class="fas fa-chart-line me-2" aria-hidden="true"></i>Track changes over time</h2>
             </div>
-            <div class="card-body">
-                <div class="row text-center">
-                    <div class="col-6 col-md-3 mb-2">
-                        <div class="h6 mb-1">Smashes &amp; Drives</div>
-                        <p class="small text-muted mb-0">Jump, stick, half &amp; backhand</p>
-                    </div>
-                    <div class="col-6 col-md-3 mb-2">
-                        <div class="h6 mb-1">Clears &amp; Lifts</div>
-                        <p class="small text-muted mb-0">Attacking, backhand &amp; lob</p>
-                    </div>
-                    <div class="col-6 col-md-3 mb-2">
-                        <div class="h6 mb-1">Drops &amp; Net Play</div>
-                        <p class="small text-muted mb-0">Sliced, tumbling, cross &amp; kill</p>
-                    </div>
-                    <div class="col-6 col-md-3 mb-2">
-                        <div class="h6 mb-1">Serves &amp; Matches</div>
-                        <p class="small text-muted mb-0">All serves + Game / Match Analysis</p>
-                    </div>
+            <div class="kp-surface-body flex-grow-1 d-flex flex-column justify-content-between">
+                <div>
+                    {% if user.is_authenticated %}
+                    <p class="kp-surface-copy mb-3">
+                        Review how your elbow angle, launch speed, and rally depth shift across sessions, or compare two videos side by side.
+                    </p>
+                    {% else %}
+                    <p class="kp-surface-copy mb-0">
+                        <a href="{% url 'login' %}?next={% url 'analyzer:progress_dashboard' %}" class="kp-inline-link">Sign in</a> to open <strong>Progress Trends</strong> and <strong>Compare Sessions</strong> across your saved uploads.
+                    </p>
+                    {% endif %}
                 </div>
-                <hr class="my-2">
-                <div class="d-flex flex-wrap justify-content-center gap-2">
-                    <a href="{% url 'analyzer:progress_dashboard' %}" class="btn btn-outline-primary btn-sm">
-                        <i class="fas fa-chart-line me-1"></i>Progress Trends
+                {% if user.is_authenticated %}
+                <div class="d-flex flex-wrap gap-2">
+                    <a href="{% url 'analyzer:progress_dashboard' %}" class="btn btn-outline-primary kp-action-btn">
+                        <i class="fas fa-chart-line me-1" aria-hidden="true"></i>Progress Trends
                     </a>
-                    <a href="{% url 'analyzer:compare_analyses' %}" class="btn btn-outline-secondary btn-sm">
-                        <i class="fas fa-columns me-1"></i>Compare Sessions
+                    <a href="{% url 'analyzer:compare_analyses' %}" class="btn btn-outline-secondary kp-action-btn">
+                        <i class="fas fa-columns me-1" aria-hidden="true"></i>Compare Sessions
                     </a>
                 </div>
+                {% endif %}
             </div>
         </div>
     </div>
-</div>
+</section>
 
-<!-- Tutorial Modal -->
-<style>
-    /* Re-added styles specifically for the tutorial modal, using theme colors */
-    #tutorialModal .modal-content {
-        background-color: #FCFFEF; /* Match card background */
-        border: 1px solid #44655F; /* Match card border */
-        color: #000000; /* Default text color for modal body */
-    }
-    #tutorialModal .modal-header {
-        background-color: #44655F; /* Theme primary color */
-        color: #FCFFEF; /* Text color on primary */
-        border-bottom: 1px solid #3a544f; /* Slightly darker border */
-    }
-    #tutorialModal .btn-close {
-        filter: invert(1) grayscale(100%) brightness(200%); /* Keep close button white */
-    }
-    #tutorialModal .accordion-button {
-        /* Style for collapsed accordion button */
-        background-color: #f0f3e6; /* Slightly darker than modal background for contrast */
-        color: #000000;
-    }
-    #tutorialModal .accordion-button:not(.collapsed) {
-        /* Style for expanded accordion button - using theme primary */
-        color: #FCFFEF; /* Text color on primary */
-        background-color: #44655F; /* Theme primary color */
-    }
-    #tutorialModal .accordion-button:focus {
-        box-shadow: 0 0 0 0.25rem rgba(68, 101, 95, 0.5); /* Focus ring matching theme primary */
-        border-color: #44655F;
-    }
-    #tutorialModal .accordion-item {
-        border: 1px solid #dee2e6; /* Standard accordion border */
-        margin-bottom: -1px; /* Prevent double borders */
-    }
-     #tutorialModal .accordion-body {
-        background-color: #FCFFEF; /* Ensure body matches modal background */
-     }
-     #tutorialModal .modal-footer {
-        background-color: #f0f3e6; /* Slightly darker footer background */
-        border-top: 1px solid #dee2e6;
-     }
-</style>
+<!-- Band 2: Forest-Teal Workflow Band (visual contrast peak) -->
+<section class="kp-workflow-band mb-3">
+    <h2 class="mb-3"><i class="fas fa-sliders-h me-2" aria-hidden="true"></i>How a clip is analyzed</h2>
+    <div class="row g-3">
+        <div class="col-md-4">
+            <div class="d-flex align-items-center gap-2 mb-2">
+                <span class="kp-step-num" aria-hidden="true">1</span>
+                <span class="kp-step-title">Upload and pick a mode</span>
+            </div>
+            <p class="kp-workflow-copy mb-0">Pick one of 29 shot variations or Game / Match Analysis, then confirm the player's racket hand.</p>
+        </div>
+        <div class="col-md-4">
+            <div class="d-flex align-items-center gap-2 mb-2">
+                <span class="kp-step-num" aria-hidden="true">2</span>
+                <span class="kp-step-title">Track body, shuttle, and court</span>
+            </div>
+            <p class="kp-workflow-copy mb-0">One analysis run tracks 3D posture, shuttle flight, and optional BWF court coordinates.</p>
+        </div>
+        <div class="col-md-4">
+            <div class="d-flex align-items-center gap-2 mb-2">
+                <span class="kp-step-num" aria-hidden="true">3</span>
+                <span class="kp-step-title">Review frames and coaching</span>
+            </div>
+            <p class="kp-workflow-copy mb-0">Step through video one frame at a time, inspect landing pins, and read structured coaching cues.</p>
+        </div>
+    </div>
+    <div class="kp-workflow-divider">
+        <p class="kp-workflow-copy mb-0">
+            <strong style="color: #FFFFFF;">Filming tips:</strong> Record from the side for single shots or an elevated rear view for full rallies. Keep steady lighting, and on long clips raise the frame-skip setting in Advanced Options to finish faster with lighter motion detail.
+        </p>
+    </div>
+</section>
+
+<!-- Band 3: Tactile Mode Catalogue -->
+<section class="kp-surface">
+    <div class="kp-surface-header">
+        <h2><i class="fas fa-th-large me-2" aria-hidden="true"></i>Supported analysis modes</h2>
+        <span class="kp-surface-header-note">Select a category to jump straight to Upload</span>
+    </div>
+    <div class="kp-surface-body">
+        <div class="row g-3">
+            <div class="col-12 col-sm-6 col-lg-3">
+                <a href="{% url 'analyzer:upload_video' %}?shot_type=smash" class="kp-mode-tile">
+                    <div>
+                        <div class="d-flex justify-content-between align-items-baseline gap-2 mb-1">
+                            <span class="kp-mode-tile-title">Smashes &amp; Drives</span>
+                            <span class="kp-mode-count text-nowrap">8 modes</span>
+                        </div>
+                        <p class="kp-mode-list">Forehand, jump, half, stick, and backhand smash; flat and backhand drive; push.</p>
+                    </div>
+                    <span class="small fw-semibold mt-2 text-nowrap" style="color: var(--kp-teal);">Open Smash &rarr;</span>
+                </a>
+            </div>
+            <div class="col-12 col-sm-6 col-lg-3">
+                <a href="{% url 'analyzer:upload_video' %}?shot_type=clear" class="kp-mode-tile">
+                    <div>
+                        <div class="d-flex justify-content-between align-items-baseline gap-2 mb-1">
+                            <span class="kp-mode-tile-title">Clears &amp; Lifts</span>
+                            <span class="kp-mode-count text-nowrap">8 modes</span>
+                        </div>
+                        <p class="kp-mode-list">Defensive, attacking, backhand, and around-the-head clear; underarm and defensive lift; block; lob.</p>
+                    </div>
+                    <span class="small fw-semibold mt-2 text-nowrap" style="color: var(--kp-teal);">Open Clear &rarr;</span>
+                </a>
+            </div>
+            <div class="col-12 col-sm-6 col-lg-3">
+                <a href="{% url 'analyzer:upload_video' %}?shot_type=drop_shot" class="kp-mode-tile">
+                    <div>
+                        <div class="d-flex justify-content-between align-items-baseline gap-2 mb-1">
+                            <span class="kp-mode-tile-title">Drops &amp; Net Play</span>
+                            <span class="kp-mode-count text-nowrap">9 modes</span>
+                        </div>
+                        <p class="kp-mode-list">Fast, slow, sliced, and backhand drop; tight, tumbling, and cross net; kill; brush.</p>
+                    </div>
+                    <span class="small fw-semibold mt-2 text-nowrap" style="color: var(--kp-teal);">Open Drop &rarr;</span>
+                </a>
+            </div>
+            <div class="col-12 col-sm-6 col-lg-3">
+                <a href="{% url 'analyzer:upload_video' %}?shot_type=game_analysis" class="kp-mode-tile">
+                    <div>
+                        <div class="d-flex justify-content-between align-items-baseline gap-2 mb-1">
+                            <span class="kp-mode-tile-title">Serves &amp; Matches</span>
+                            <span class="kp-mode-count text-nowrap">5 modes</span>
+                        </div>
+                        <p class="kp-mode-list">Low, high, flick, and drive serve, plus <strong>Game / Match Analysis</strong> for full&nbsp;rallies.</p>
+                    </div>
+                    <span class="small fw-semibold mt-2 text-nowrap" style="color: var(--kp-teal);">Open Match Analysis &rarr;</span>
+                </a>
+            </div>
+        </div>
+    </div>
+</section>
+
+<!-- Tutorial Modal (lazy-loaded videos, stops audio on collapse/close) -->
 <div class="modal fade" id="tutorialModal" tabindex="-1" aria-labelledby="tutorialModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="tutorialModalLabel">🏸 Badminton Shot Tutorial</h5>
+                <h2 class="modal-title h5 mb-0" id="tutorialModalLabel"><i class="fas fa-book-open me-2" aria-hidden="true"></i>Badminton Shot Tutorial</h2>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
-                <p>Here's a quick guide to the basic badminton shots:</p>
-                
+                <p class="mb-3">Starter video guides for three core overhead shots (external YouTube embeds load only when opened), plus camera framing guidance for full rallies. All 29 shot variations and Game / Match Analysis are selectable directly on Upload.</p>
+
                 <div class="accordion" id="shotTutorialAccordion">
-                    <!-- Smash Shot -->
                     <div class="accordion-item">
-                        <h2 class="accordion-header" id="headingSmash">
+                        <h3 class="accordion-header" id="headingSmash">
                             <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapseSmash" aria-expanded="false" aria-controls="collapseSmash">
-                                <strong>💥 Smash Shot</strong>
+                                <strong><i class="fas fa-bolt me-2" aria-hidden="true"></i>Smash Shot</strong>
                             </button>
-                        </h2>
+                        </h3>
                         <div id="collapseSmash" class="accordion-collapse collapse" aria-labelledby="headingSmash" data-bs-parent="#shotTutorialAccordion">
                             <div class="accordion-body">
-                                <p>The smash is the most powerful offensive shot, hit downwards towards the opponent's court.</p>
-                                <h6>Key Steps:</h6>
+                                <p>A steep downward strike aimed to finish or force a weak reply.</p>
+                                <h4 class="h6">Key steps</h4>
                                 <ol>
-                                    <li><strong>Preparation:</strong> Get behind the shuttlecock, turn your body sideways, non-racket arm pointing up.</li>
-                                    <li><strong>Swing:</strong> Raise your racket arm high, elbow bent. Swing forward and upward, contacting the shuttlecock at the highest point possible.</li>
-                                    <li><strong>Contact:</strong> Hit the shuttlecock forcefully downwards, snapping your wrist at the point of impact.</li>
-                                    <li><strong>Follow-through:</strong> Continue the swing downwards across your body.</li>
+                                    <li><strong>Preparation:</strong> Move behind the shuttle, turn sideways, and point your non-racket arm up.</li>
+                                    <li><strong>Swing:</strong> Lift your racket elbow high and extend forward to meet the shuttle at peak height.</li>
+                                    <li><strong>Contact:</strong> Strike firmly downward with forearm pronation and wrist snap.</li>
+                                    <li><strong>Follow-through:</strong> Let the racket travel across your body while recovering your base.</li>
                                 </ol>
-                                <p><em>Goal:</em> End the rally quickly with an unreturnable shot.</p>
                                 <div class="ratio ratio-16x9 mt-3">
-                                    <iframe src="https://www.youtube.com/embed/DWsHRZFTqtk" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+                                    <iframe data-src="https://www.youtube.com/embed/DWsHRZFTqtk" title="Smash shot tutorial video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    <!-- Drop Shot -->
                     <div class="accordion-item">
-                        <h2 class="accordion-header" id="headingDrop">
+                        <h3 class="accordion-header" id="headingDrop">
                             <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapseDrop" aria-expanded="false" aria-controls="collapseDrop">
-                                <strong>💧 Drop Shot</strong>
+                                <strong><i class="fas fa-feather-alt me-2" aria-hidden="true"></i>Drop Shot</strong>
                             </button>
-                        </h2>
+                        </h3>
                         <div id="collapseDrop" class="accordion-collapse collapse" aria-labelledby="headingDrop" data-bs-parent="#shotTutorialAccordion">
                             <div class="accordion-body">
-                                <p>The drop shot is a soft, deceptive shot that lands just over the net in the opponent's frontcourt.</p>
-                                <h6>Key Steps:</h6>
+                                <p>A soft overhead shot disguised like a smash that lands just past the net.</p>
+                                <h4 class="h6">Key steps</h4>
                                 <ol>
-                                    <li><strong>Preparation:</strong> Similar setup to a smash or clear to deceive the opponent.</li>
-                                    <li><strong>Swing:</strong> Use a slower arm speed compared to a smash. Focus on control rather than power.</li>
-                                    <li><strong>Contact:</strong> Gently tap or slice the shuttlecock, aiming for it to just clear the net and drop sharply.</li>
-                                    <li><strong>Follow-through:</strong> Minimal follow-through to maintain control.</li>
+                                    <li><strong>Preparation:</strong> Match your smash setup so the opponent cannot read it early.</li>
+                                    <li><strong>Swing:</strong> Slow your swing speed slightly to control pace over power.</li>
+                                    <li><strong>Contact:</strong> Tap or slice the shuttle out in front so it clears the tape tightly.</li>
+                                    <li><strong>Follow-through:</strong> Keep the finish compact and recover toward center court.</li>
                                 </ol>
-                                <p><em>Goal:</em> Catch the opponent off guard, force them to move forward, or set up another shot.</p>
                                 <div class="ratio ratio-16x9 mt-3">
-                                    <iframe src="https://www.youtube.com/embed/CC0FGFSarhQ" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+                                    <iframe data-src="https://www.youtube.com/embed/CC0FGFSarhQ" title="Drop shot tutorial video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
                                 </div>
                             </div>
                         </div>
                     </div>
 
-                    <!-- Clear Shot -->
                     <div class="accordion-item">
-                        <h2 class="accordion-header" id="headingClear">
+                        <h3 class="accordion-header" id="headingClear">
                             <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapseClear" aria-expanded="false" aria-controls="collapseClear">
-                                <strong>🚀 Clear Shot</strong>
+                                <strong><i class="fas fa-arrow-up me-2" aria-hidden="true"></i>Clear Shot</strong>
                             </button>
-                        </h2>
+                        </h3>
                         <div id="collapseClear" class="accordion-collapse collapse" aria-labelledby="headingClear" data-bs-parent="#shotTutorialAccordion">
                             <div class="accordion-body">
-                                <p>The clear is a defensive shot hit high and deep into the opponent's backcourt.</p>
-                                <h6>Key Steps:</h6>
+                                <p>A deep high shot to the backcourt that pushes the opponent back and buys recovery time.</p>
+                                <h4 class="h6">Key steps</h4>
                                 <ol>
-                                    <li><strong>Preparation:</strong> Get under the shuttlecock, turn sideways.</li>
-                                    <li><strong>Swing:</strong> Swing the racket upwards and forwards, similar to throwing a ball.</li>
-                                    <li><strong>Contact:</strong> Hit the shuttlecock high and in front of your body, aiming for a high trajectory.</li>
-                                    <li><strong>Follow-through:</strong> Follow through fully in the direction of the shot.</li>
+                                    <li><strong>Preparation:</strong> Get behind the shuttle early and turn sideways to the net.</li>
+                                    <li><strong>Swing:</strong> Rotate through your torso and throw the racket head upward and forward.</li>
+                                    <li><strong>Contact:</strong> Strike high and slightly ahead of your hitting shoulder.</li>
+                                    <li><strong>Follow-through:</strong> Carry the racket smoothly forward in the direction of the shuttle.</li>
                                 </ol>
-                                <p><em>Goal:</em> Create time to recover position, push the opponent back, or reset the rally.</p>
                                 <div class="ratio ratio-16x9 mt-3">
-                                    <iframe src="https://www.youtube.com/embed/xRv1JLg4NMM" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
+                                    <iframe data-src="https://www.youtube.com/embed/xRv1JLg4NMM" title="Clear shot tutorial video" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
                                 </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="accordion-item">
+                        <h3 class="accordion-header" id="headingRally">
+                            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapseRally" aria-expanded="false" aria-controls="collapseRally">
+                                <strong><i class="fas fa-video me-2" aria-hidden="true"></i>Full-rally &amp; camera framing</strong>
+                            </button>
+                        </h3>
+                        <div id="collapseRally" class="accordion-collapse collapse" aria-labelledby="headingRally" data-bs-parent="#shotTutorialAccordion">
+                            <div class="accordion-body">
+                                <p>Good camera placement improves shuttle tracking, court-line calibration, and near-vs-far rally attribution without extra processing time.</p>
+                                <h4 class="h6">Recommended setup</h4>
+                                <ol class="mb-0">
+                                    <li><strong>Camera angle:</strong> Place the camera elevated behind one baseline so both sidelines, the net, and player footwork stay in view.</li>
+                                    <li><strong>Lighting &amp; stability:</strong> Use a tripod and even overhead lighting; avoid heavy panning or strong backlight across the net.</li>
+                                    <li><strong>Court calibration:</strong> When visible white lines are clipped, enable 4-point court calibration in Upload so landing depth maps accurately to the 6.10 m &times; 13.40 m BWF court.</li>
+                                    <li><strong>Long rallies:</strong> Raise the frame-skip setting in Advanced Options on lengthy clips to finish faster with lighter motion sampling.</li>
+                                </ol>
                             </div>
                         </div>
                     </div>
                 </div>
-
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
@@ -258,4 +890,246 @@
         </div>
     </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        // Interactive hero court mode switcher (textContent/setAttribute only)
+        const isAuthenticated = {% if user.is_authenticated %}true{% else %}false{% endif %};
+        const uploadBaseUrl = "{% url 'analyzer:upload_video' %}";
+        const loginBaseUrl = "{% url 'login' %}";
+        const modes = {
+            smash: {
+                metricLabel: 'Target elbow',
+                metricValue: '165\u00b0 at contact',
+                metricPhases: '90\u00b0 \u2192 165\u00b0 \u2192 150\u00b0',
+                zoneText: 'Steep midcourt',
+                focusText: 'Downward attack angle and launch speed.',
+                ctaAuth: 'Open Forehand Smash in Upload',
+                ctaAnon: 'Log in to open Forehand Smash',
+                targetLabel: 'Target',
+                slug: 'smash',
+                aria: 'Sample top-down badminton court showing a forehand smash path from near rear court steeply into far midcourt',
+                zone: { x: 88, y: 66, w: 52, h: 52, color: '#f59e0b', stroke: '#fbbf24' },
+                p1: 'M 118 286 Q 112 190 114 96',
+                p1Stroke: '#fbbf24',
+                p2: '',
+                p2Stroke: '',
+                origin: { cx: 118, cy: 286 },
+                mid: null,
+                target: { cx: 114, cy: 96, fill: '#f59e0b' }
+            },
+            clear: {
+                metricLabel: 'Target elbow',
+                metricValue: '170\u00b0 at contact',
+                metricPhases: '150\u00b0 \u2192 170\u00b0 \u2192 140\u00b0',
+                zoneText: 'Deep rear corner',
+                focusText: 'High overhead reach and full arm extension.',
+                ctaAuth: 'Open Overhead Clear in Upload',
+                ctaAnon: 'Log in to open Overhead Clear',
+                targetLabel: 'Target',
+                slug: 'clear',
+                aria: 'Sample top-down badminton court showing an overhead clear arcing high from near rear right into the far rear left corner',
+                zone: { x: 12, y: 12, w: 56, h: 48, color: '#38bdf8', stroke: '#7dd3fc' },
+                p1: 'M 116 284 Q 54 150 38 34',
+                p1Stroke: '#38bdf8',
+                p2: '',
+                p2Stroke: '',
+                origin: { cx: 116, cy: 284 },
+                mid: null,
+                target: { cx: 38, cy: 34, fill: '#38bdf8' }
+            },
+            drop: {
+                metricLabel: 'Target elbow',
+                metricValue: '105\u00b0 at contact',
+                metricPhases: '95\u00b0 \u2192 105\u00b0 \u2192 85\u00b0',
+                zoneText: 'Tight front net',
+                focusText: 'Deceptive setup and cushioned net contact.',
+                ctaAuth: 'Open Fast Drop Shot in Upload',
+                ctaAnon: 'Log in to open Fast Drop Shot',
+                targetLabel: 'Target',
+                slug: 'drop_shot',
+                aria: 'Sample top-down badminton court showing a drop shot from near rear right landing softly inside the far front service line',
+                zone: { x: 18, y: 118, w: 56, h: 44, color: '#22c55e', stroke: '#86efac' },
+                p1: 'M 118 286 Q 82 212 46 138',
+                p1Stroke: '#4ade80',
+                p2: '',
+                p2Stroke: '',
+                origin: { cx: 118, cy: 286 },
+                mid: null,
+                target: { cx: 46, cy: 138, fill: '#22c55e' }
+            },
+            rally: {
+                metricLabel: 'Match mode',
+                metricValue: 'Near vs. Far Split',
+                metricPhases: '30-mode taxonomy',
+                zoneText: 'Full 6.10 m \u00d7 13.40 m',
+                focusText: 'Stroke order, depth, and direction mix.',
+                ctaAuth: 'Open Game / Match Analysis in Upload',
+                ctaAnon: 'Log in to open Game / Match Analysis',
+                targetLabel: 'Finish',
+                slug: 'game_analysis',
+                aria: 'Sample top-down badminton court showing a multi-stroke rally exchange between the far rear left corner, near midcourt right, and far front left',
+                zone: { x: 0, y: 0, w: 152, h: 334, color: '#38bdf8', stroke: '#7dd3fc' },
+                p1: 'M 28 44 Q 82 142 120 246',
+                p1Stroke: '#fbbf24',
+                p2: 'M 120 246 Q 76 196 40 132',
+                p2Stroke: '#4ade80',
+                origin: { cx: 28, cy: 44 },
+                mid: { cx: 120, cy: 246 },
+                target: { cx: 40, cy: 132, fill: '#22c55e' }
+            }
+        };
+
+        const panelEl = document.getElementById('heroModePanel');
+        const courtSvg = document.getElementById('heroCourtSvg');
+        const zoneEl = document.getElementById('heroCourtZone');
+        const path1El = document.getElementById('heroShotPath1');
+        const path2El = document.getElementById('heroShotPath2');
+        const originEl = document.getElementById('heroOriginDot');
+        const midEl = document.getElementById('heroMidDot');
+        const targetEl = document.getElementById('heroTargetDot');
+        const legendMidItemEl = document.getElementById('heroLegendMidItem');
+        const legendTargetDotEl = document.getElementById('heroLegendTargetDot');
+        const legendTargetLabelEl = document.getElementById('heroLegendTargetLabel');
+        const metricLabelEl = document.getElementById('heroMetricLabel');
+        const metricValueEl = document.getElementById('heroMetricValue');
+        const metricPhasesEl = document.getElementById('heroMetricPhases');
+        const zoneTextEl = document.getElementById('heroZoneText');
+        const focusTextEl = document.getElementById('heroFocusText');
+        const ctaEl = document.getElementById('heroModeCta');
+        const ctaTextEl = document.getElementById('heroModeCtaText');
+        const tabs = Array.prototype.slice.call(document.querySelectorAll('.kp-mode-tab'));
+
+        function animateArc(el, pathData, strokeColor, delayMs) {
+            if (!el) return;
+            el.setAttribute('d', pathData);
+            el.setAttribute('stroke', strokeColor);
+            const len = Math.ceil(typeof el.getTotalLength === 'function' ? el.getTotalLength() : 320) || 320;
+            el.style.setProperty('--arc-len', String(len));
+            el.style.strokeDasharray = String(len);
+            el.style.strokeDashoffset = '0';
+            el.style.animationDelay = delayMs ? (delayMs + 'ms') : '0ms';
+            el.classList.remove('is-animating');
+            void el.getBoundingClientRect();
+            el.classList.add('is-animating');
+        }
+
+        function applyMode(key) {
+            const m = modes[key];
+            if (!m) return;
+            tabs.forEach(function(btn) {
+                const active = btn.getAttribute('data-mode') === key;
+                btn.classList.toggle('is-active', active);
+                btn.setAttribute('aria-selected', active ? 'true' : 'false');
+                btn.setAttribute('tabindex', active ? '0' : '-1');
+            });
+            if (panelEl) panelEl.setAttribute('aria-labelledby', 'tab-' + key);
+            if (courtSvg) courtSvg.setAttribute('aria-label', m.aria);
+            if (zoneEl) {
+                zoneEl.setAttribute('x', m.zone.x);
+                zoneEl.setAttribute('y', m.zone.y);
+                zoneEl.setAttribute('width', m.zone.w);
+                zoneEl.setAttribute('height', m.zone.h);
+                zoneEl.setAttribute('fill', m.zone.color);
+                zoneEl.setAttribute('stroke', m.zone.stroke);
+                zoneEl.setAttribute('fill-opacity', key === 'rally' ? '0.10' : '0.26');
+            }
+            if (path1El) {
+                animateArc(path1El, m.p1, m.p1Stroke, 0);
+            }
+            if (path2El) {
+                if (m.p2) {
+                    path2El.style.display = '';
+                    animateArc(path2El, m.p2, m.p2Stroke || '#4ade80', 280);
+                } else {
+                    path2El.style.display = 'none';
+                    path2El.classList.remove('is-animating');
+                    path2El.style.animationDelay = '0ms';
+                    path2El.setAttribute('d', '');
+                }
+            }
+            if (originEl) {
+                originEl.setAttribute('cx', m.origin.cx);
+                originEl.setAttribute('cy', m.origin.cy);
+            }
+            if (midEl) {
+                if (m.mid) {
+                    midEl.style.display = '';
+                    midEl.setAttribute('cx', m.mid.cx);
+                    midEl.setAttribute('cy', m.mid.cy);
+                } else {
+                    midEl.style.display = 'none';
+                }
+            }
+            if (legendMidItemEl) {
+                legendMidItemEl.style.display = m.mid ? '' : 'none';
+            }
+            if (targetEl) {
+                targetEl.setAttribute('cx', m.target.cx);
+                targetEl.setAttribute('cy', m.target.cy);
+                targetEl.setAttribute('fill', m.target.fill);
+            }
+            if (legendTargetDotEl) {
+                legendTargetDotEl.style.backgroundColor = m.target.fill;
+            }
+            if (legendTargetLabelEl) {
+                legendTargetLabelEl.textContent = m.targetLabel;
+            }
+            if (metricLabelEl) metricLabelEl.textContent = m.metricLabel;
+            if (metricValueEl) metricValueEl.textContent = m.metricValue;
+            if (metricPhasesEl) metricPhasesEl.textContent = m.metricPhases;
+            if (zoneTextEl) zoneTextEl.textContent = m.zoneText;
+            if (focusTextEl) focusTextEl.textContent = m.focusText;
+            const targetUrl = uploadBaseUrl + '?shot_type=' + encodeURIComponent(m.slug);
+            if (ctaEl) ctaEl.setAttribute('href', isAuthenticated ? targetUrl : (loginBaseUrl + '?next=' + encodeURIComponent(targetUrl)));
+            if (ctaTextEl) ctaTextEl.textContent = isAuthenticated ? m.ctaAuth : m.ctaAnon;
+        }
+
+        tabs.forEach(function(btn, idx) {
+            btn.addEventListener('click', function() {
+                applyMode(btn.getAttribute('data-mode'));
+            });
+            btn.addEventListener('keydown', function(e) {
+                let nextIdx = -1;
+                if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+                else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+                else if (e.key === 'Home') nextIdx = 0;
+                else if (e.key === 'End') nextIdx = tabs.length - 1;
+                if (nextIdx >= 0) {
+                    e.preventDefault();
+                    const target = tabs[nextIdx];
+                    applyMode(target.getAttribute('data-mode'));
+                    target.focus();
+                }
+            });
+        });
+
+        // Lazy-load YouTube embeds and stop playback on collapse/close
+        const modal = document.getElementById('tutorialModal');
+        if (!modal) return;
+        modal.querySelectorAll('.accordion-collapse').forEach(function(panel) {
+            panel.addEventListener('show.bs.collapse', function() {
+                const iframe = panel.querySelector('iframe[data-src]');
+                if (iframe && !iframe.getAttribute('src')) {
+                    iframe.setAttribute('src', iframe.getAttribute('data-src'));
+                }
+            });
+            panel.addEventListener('hide.bs.collapse', function() {
+                const iframe = panel.querySelector('iframe[data-src]');
+                if (iframe && iframe.getAttribute('src')) {
+                    iframe.removeAttribute('src');
+                }
+            });
+        });
+        modal.addEventListener('hidden.bs.modal', function() {
+            modal.querySelectorAll('iframe[data-src]').forEach(function(iframe) {
+                if (iframe.getAttribute('src')) {
+                    iframe.removeAttribute('src');
+                }
+            });
+        });
+    });
+</script>
 {% endblock %}

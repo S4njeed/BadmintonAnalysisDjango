@@ -20,6 +20,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 
 from django.utils import timezone
+from django.utils.http import url_has_allowed_host_and_scheme
 
 from .forms import VideoUploadForm, SignUpForm  # Import SignUpForm
 from .models import AnalysisJob, VideoAnalysis, compute_file_sha256, safe_delete_unreferenced_file
@@ -114,14 +115,39 @@ def _get_owned_analysis(request, analysis_id: int) -> VideoAnalysis:
 
 def home(request):
     """Home page view."""
-    form = VideoUploadForm()
+    recent_items = []
     if request.user.is_authenticated:
-        recent_qs = VideoAnalysis.objects.filter(user=request.user, is_analyzed=True).order_by('-created_at')[:3]
+        recent_list = list(
+            VideoAnalysis.objects.filter(user=request.user).order_by('-created_at', '-id')[:3]
+        )
+        latest_jobs = {}
+        if recent_list:
+            for job in AnalysisJob.objects.filter(analysis_id__in=[a.id for a in recent_list]).order_by('analysis_id', '-updated_at'):
+                if job.analysis_id not in latest_jobs:
+                    latest_jobs[job.analysis_id] = job
+        for a in recent_list:
+            job = latest_jobs.get(a.id)
+            if a.is_analyzed:
+                status_label, status_cls = 'Ready', 'bg-success'
+            elif job and job.status in ('starting', 'running'):
+                status_label, status_cls = 'Analyzing', 'bg-info text-dark'
+            elif job and job.status == 'queued':
+                status_label, status_cls = 'Queued', 'bg-warning text-dark'
+            elif job and job.status == 'error':
+                status_label, status_cls = 'Failed', 'bg-danger'
+            else:
+                status_label, status_cls = 'Not started', 'bg-secondary'
+            recent_items.append({
+                'analysis': a,
+                'status_label': status_label,
+                'status_cls': status_cls,
+            })
+        recent_qs = recent_list
     else:
         recent_qs = VideoAnalysis.objects.none()
     context = {
-        'form': form,
         'recent_analyses': recent_qs,
+        'recent_items': recent_items,
     }
     return render(request, 'analyzer/index.html', context)
 
@@ -155,7 +181,11 @@ def upload_video(request):
             analysis.save() # Now save the instance
             return redirect('analyzer:analysis_detail', analysis_id=analysis.id)
     else:
-        form = VideoUploadForm()
+        initial = {}
+        preset_shot = (request.GET.get('shot_type') or '').strip().lower()
+        if preset_shot in _VALID_SHOT_TYPES:
+            initial['shot_type'] = preset_shot
+        form = VideoUploadForm(initial=initial)
     
     return render(request, 'analyzer/upload.html', {'form': form})
 
@@ -776,6 +806,7 @@ def delete_analysis(request, analysis_id):
 
 def signup(request):
     """Handle user registration with per-IP POST throttling."""
+    next_url = (request.POST.get('next') or request.GET.get('next') or '').strip()
     if request.method == 'POST':
         ip = request.META.get('REMOTE_ADDR', 'unknown')
         if _is_rate_limited(f'rl:signup:{ip}', limit=10, window_sec=300):
@@ -785,12 +816,18 @@ def signup(request):
             user = form.save()
             login(request, user)
             messages.success(request, "Registration successful. You are now logged in.")
+            if next_url and url_has_allowed_host_and_scheme(
+                url=next_url,
+                allowed_hosts={request.get_host()},
+                require_https=request.is_secure(),
+            ):
+                return redirect(next_url)
             return redirect('analyzer:home')
         else:
             messages.error(request, "Please correct the errors below.")
     else:
         form = SignUpForm()
-    return render(request, 'registration/signup.html', {'form': form})
+    return render(request, 'registration/signup.html', {'form': form, 'next': next_url})
 
 
 @login_required
@@ -837,6 +874,151 @@ def analysis_first_frame(request, analysis_id):
     resp = HttpResponse(buf.tobytes(), content_type='image/jpeg')
     resp['X-Content-Type-Options'] = 'nosniff'
     return resp
+
+
+def _reproject_rally_with_court_world(data: dict, world, old_homography=None):
+    """
+    Re-project stored rally court coordinates from `old_homography` into `world`
+    via M = H_new @ inv(H_old) without losing multi-player tracks, and recompute
+    the final stroke's floor-impact landing point from shuttle telemetry when present.
+    """
+    import copy
+    import cv2
+    import numpy as np
+    from .services.shuttle_trajectory_service import (
+        _depth_band,
+        _find_final_floor_impact,
+        filter_and_smooth_trajectory,
+    )
+
+    rally_src = data.get('rally_analysis')
+    if not isinstance(rally_src, dict):
+        return None
+    if not old_homography:
+        return None
+
+    try:
+        h_old = np.asarray(old_homography, dtype=np.float64)
+        h_new = np.asarray(world.homography, dtype=np.float64)
+        if h_old.shape != (3, 3) or h_new.shape != (3, 3):
+            return None
+        remap = h_new @ np.linalg.inv(h_old)
+        if not np.all(np.isfinite(remap)):
+            return None
+    except Exception:
+        return None
+
+    w_m = float(world.width_m)
+    l_m = float(world.length_m)
+    half_len = l_m * 0.5
+
+    def _remap_xy(xm, ym):
+        pt = np.array([[[float(xm), float(ym)]]], dtype=np.float64)
+        out = cv2.perspectiveTransform(pt, remap)[0, 0]
+        nx, ny = float(out[0]), float(out[1])
+        if not (math.isfinite(nx) and math.isfinite(ny)):
+            return round(float(xm), 2), round(float(ym), 2)
+        nx = float(np.clip(nx, -0.5, w_m + 0.5))
+        ny = float(np.clip(ny, -0.5, l_m + 0.5))
+        return round(nx, 2), round(ny, 2)
+
+    rally = copy.deepcopy(rally_src)
+
+    # Reproject multi-player floor positions without dropping tracks
+    pos_by_role = rally.get('player_positions_by_role')
+    if isinstance(pos_by_role, dict):
+        for role, pts in pos_by_role.items():
+            if not isinstance(pts, list):
+                continue
+            new_pts = []
+            for p in pts:
+                if isinstance(p, dict) and isinstance(p.get('x_m'), (int, float)) and isinstance(p.get('y_m'), (int, float)):
+                    nx, ny = _remap_xy(p['x_m'], p['y_m'])
+                    updated = dict(p)
+                    updated['x_m'] = nx
+                    updated['y_m'] = ny
+                    new_pts.append(updated)
+            pos_by_role[role] = new_pts
+
+    # Optionally re-detect exact final floor-impact landing pixel from shuttle telemetry
+    final_impact_xy = None
+    ot = data.get('overlay_telemetry')
+    strokes = rally.get('strokes') if isinstance(rally.get('strokes'), list) else []
+    if strokes and isinstance(ot, dict) and isinstance(ot.get('frames'), list):
+        raw_sh = []
+        ts_list = []
+        for rec in ot['frames']:
+            if not isinstance(rec, dict):
+                continue
+            t_val = rec.get('t')
+            if isinstance(t_val, (int, float)):
+                ts_list.append(float(t_val))
+            sh = rec.get('sh')
+            if isinstance(sh, (list, tuple)) and len(sh) >= 2 and isinstance(rec.get('f'), (int, float)):
+                raw_sh.append((int(rec['f']), float(sh[0]), float(sh[1])))
+        if len(raw_sh) >= 4:
+            dts = [ts_list[k] - ts_list[k - 1] for k in range(1, len(ts_list)) if ts_list[k] > ts_list[k - 1]]
+            fps = round(1.0 / float(np.median(dts)), 2) if dts else 25.0
+            fps = max(1.0, fps)
+            sm_res = filter_and_smooth_trajectory(raw_sh, fps=fps)
+            sm_traj = sm_res[0] if isinstance(sm_res, tuple) else sm_res
+            if isinstance(sm_traj, list) and sm_traj:
+                last_f = int(strokes[-1].get('frame_idx', 0))
+                best_idx = min(range(len(sm_traj)), key=lambda i: abs(int(sm_traj[i]['frame_idx']) - last_f))
+                impact_pt = _find_final_floor_impact(sm_traj, best_idx)
+                try:
+                    final_impact_xy = world.project_pixel_at_height(
+                        float(impact_pt['x']), float(impact_pt['y']), z_m=0.0
+                    )
+                except Exception:
+                    final_impact_xy = None
+
+    new_landings = []
+    for idx, st in enumerate(strokes):
+        if not isinstance(st, dict):
+            continue
+        op = st.get('origin_point')
+        origin_xy = None
+        if isinstance(op, dict) and isinstance(op.get('x_m'), (int, float)) and isinstance(op.get('y_m'), (int, float)):
+            origin_xy = _remap_xy(op['x_m'], op['y_m'])
+            st['origin_point'] = {'x_m': origin_xy[0], 'y_m': origin_xy[1]}
+
+        lp = st.get('landing_point')
+        landing_xy = None
+        if idx == len(strokes) - 1 and final_impact_xy is not None:
+            landing_xy = (round(float(final_impact_xy[0]), 2), round(float(final_impact_xy[1]), 2))
+            st['landing_point'] = {'x_m': landing_xy[0], 'y_m': landing_xy[1]}
+        elif isinstance(lp, dict) and isinstance(lp.get('x_m'), (int, float)) and isinstance(lp.get('y_m'), (int, float)):
+            landing_xy = _remap_xy(lp['x_m'], lp['y_m'])
+            st['landing_point'] = {'x_m': landing_xy[0], 'y_m': landing_xy[1]}
+
+        if origin_xy is not None:
+            st['origin_depth_m'] = round(abs(origin_xy[1] - half_len), 2)
+        if landing_xy is not None:
+            st['target_depth_m'] = round(abs(landing_xy[1] - half_len), 2)
+            st['target_depth_band'] = _depth_band(st['target_depth_m'])
+        if origin_xy is not None and landing_xy is not None:
+            st['direction'] = 'cross' if abs(landing_xy[0] - origin_xy[0]) >= 2.1 else 'straight'
+
+        if landing_xy is not None:
+            lp_entry = {
+                'stroke_index': st.get('stroke_index', idx + 1),
+                'stroke_type': st.get('stroke_type'),
+                'stroke_label': st.get('stroke_label'),
+                'player_role': st.get('player_role'),
+                'x_m': landing_xy[0],
+                'y_m': landing_xy[1],
+                'target_depth_m': st.get('target_depth_m'),
+                'target_depth_band': st.get('target_depth_band'),
+                'direction': st.get('direction'),
+            }
+            if origin_xy is not None:
+                lp_entry['origin_x_m'] = origin_xy[0]
+                lp_entry['origin_y_m'] = origin_xy[1]
+            new_landings.append(lp_entry)
+
+    rally['landing_points'] = new_landings
+    return rally
 
 
 @login_required
@@ -920,6 +1102,20 @@ def save_court_calibration(request, analysis_id):
         court_world_data = None
 
     data = analysis.analysis_summary if isinstance(analysis.analysis_summary, dict) else {}
+    old_homography = None
+    if isinstance(data.get('court_calibration'), dict):
+        old_homography = data['court_calibration'].get('homography')
+    if not old_homography and isinstance(data.get('court_world_3d'), dict):
+        old_homography = data['court_world_3d'].get('homography')
+
+    updated_rally = None
+    if court_world_data is not None and old_homography and isinstance(data.get('rally_analysis'), dict):
+        try:
+            updated_rally = _reproject_rally_with_court_world(data, world, old_homography=old_homography)
+        except Exception:
+            logger.exception("Error reprojecting rally for analysis %s", analysis_id)
+            updated_rally = None
+
     data['court_calibration'] = {
         'points': points,
         'court_region': court_region,
@@ -928,10 +1124,14 @@ def save_court_calibration(request, analysis_id):
     }
     if court_world_data is not None:
         data['court_world_3d'] = court_world_data
+    if updated_rally is not None:
+        data['rally_analysis'] = updated_rally
+    if isinstance(data.get('overlay_telemetry'), dict) and extrapolated_lines:
+        data['overlay_telemetry']['court_lines'] = extrapolated_lines
     analysis.analysis_summary = data
     analysis.court_region = court_region if court_region in _VALID_COURT_REGIONS else analysis.court_region
     analysis.save(update_fields=['analysis_summary', 'court_region'])
-    return JsonResponse({
+    resp_payload = {
         'status': 'ok',
         'homography': homography,
         'court_region': court_region,
@@ -940,7 +1140,10 @@ def save_court_calibration(request, analysis_id):
         'court_world_3d': court_world_data,
         'frame_width': w_img,
         'frame_height': h_img,
-    })
+    }
+    if updated_rally is not None:
+        resp_payload['rally_analysis'] = updated_rally
+    return JsonResponse(resp_payload)
 
 
 def _extract_session_metrics(analysis: VideoAnalysis) -> dict:

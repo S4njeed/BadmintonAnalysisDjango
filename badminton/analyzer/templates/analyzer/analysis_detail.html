@@ -1,6 +1,6 @@
 {% extends 'analyzer/base.html' %}
 
-{% block title %}Analysis #{{ analysis.id }} - Smart Badminton Coach{% endblock %}
+{% block title %}Analysis #{{ analysis.id }} - KineticPoseAI{% endblock %}
 
 {% block extra_css %}
 <!-- Video Player CSS -->
@@ -13,15 +13,15 @@
     }
 
     .plyr--full-ui input[type=range] {
-        color: #0d6efd;
+        color: #44655F;
     }
 
     .plyr__control--overlaid {
-        background: rgba(13, 110, 253, 0.85);
+        background: rgba(68, 101, 95, 0.9);
     }
 
     .plyr--video .plyr__control:hover {
-        background: #0d6efd;
+        background: #35524D;
     }
 
     /* Compact balanced dashboard polish */
@@ -49,27 +49,39 @@
 
     .kpi-tile {
         background: #FCFFEF;
-        border: 1px solid rgba(68, 101, 95, 0.35);
-        border-left: 4px solid #44655F;
+        border: 1px solid rgba(68, 101, 95, 0.3);
         border-radius: 0.55rem;
-        padding: 0.75rem 0.95rem;
+        padding: 0.8rem 0.95rem;
         color: #1e293b;
         height: 100%;
     }
 
     .kpi-tile .kpi-label {
-        font-size: 0.72rem;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        font-size: 0.75rem;
         font-weight: 700;
         letter-spacing: 0.04em;
         text-transform: uppercase;
-        color: #64748b;
+        color: #475569;
+        line-height: 1.35;
+    }
+
+    .kpi-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        background-color: #44655F;
     }
 
     .kpi-tile .kpi-value {
         font-size: 1.2rem;
         font-weight: 700;
         color: #0f172a;
-        line-height: 1.25;
+        line-height: 1.35;
+        font-variant-numeric: tabular-nums;
     }
 
     .keyframe-thumb {
@@ -101,44 +113,46 @@
     }
 
     .footwork-mini-tile .fw-label {
-        font-size: 0.7rem;
+        font-size: 0.75rem;
         text-transform: uppercase;
         letter-spacing: 0.03em;
-        color: #64748b;
+        color: #475569;
         font-weight: 700;
+        line-height: 1.35;
     }
 
     .footwork-mini-tile .fw-val {
         font-size: 0.98rem;
         font-weight: 700;
         color: #0f172a;
+        line-height: 1.35;
+        font-variant-numeric: tabular-nums;
     }
 
     /* Structured AI Coaching Report */
     .coach-overall-callout {
         background: linear-gradient(135deg, #eef6f3 0%, #f8fafc 100%);
-        border-left: 4px solid #0f766e;
+        border: 1px solid rgba(15, 118, 110, 0.35);
         border-radius: 0.5rem;
-        padding: 0.9rem 1.1rem;
+        padding: 0.95rem 1.1rem;
         color: #0f172a;
     }
 
     .coach-phase-card {
         background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-top: 4px solid #44655F;
+        border: 1px solid #cbd5e1;
         border-radius: 0.5rem;
-        padding: 0.85rem 1rem;
+        padding: 0.9rem 1rem;
         height: 100%;
         color: #1e293b;
     }
 
     .coach-phase-card.phase-pre_hit,
-    .coach-phase-card.phase-shot_selection { border-top-color: #16a34a; }
+    .coach-phase-card.phase-shot_selection { border-color: #86efac; background: #f8fefb; }
     .coach-phase-card.phase-hit,
-    .coach-phase-card.phase-depth_placement { border-top-color: #dc2626; }
+    .coach-phase-card.phase-depth_placement { border-color: #fca5a5; background: #fffafa; }
     .coach-phase-card.phase-follow_through,
-    .coach-phase-card.phase-pressure_transitions { border-top-color: #0284c7; }
+    .coach-phase-card.phase-pressure_transitions { border-color: #7dd3fc; background: #f7fcff; }
 
     .coach-adj-item {
         display: flex;
@@ -169,9 +183,9 @@
     .coach-drill-box {
         background: #0f172a;
         color: #f8fafc;
-        border-left: 4px solid #22c55e;
+        border: 1px solid rgba(34, 197, 94, 0.45);
         border-radius: 0.5rem;
-        padding: 0.9rem 1.05rem;
+        padding: 0.95rem 1.1rem;
     }
 
     /* Compact Split Near vs Far Rally Timeline */
@@ -189,16 +203,23 @@
         justify-content: space-between;
         gap: 8px;
         width: 100%;
-        padding: 5px 8px;
+        padding: 6px 9px;
         background: #0f172a;
         color: #e2e8f0;
         border: 1px solid #334155;
-        border-left: 3px solid #f59e0b;
         border-radius: 5px;
         font-size: 0.78rem;
-        line-height: 1.25;
+        line-height: 1.38;
         text-align: left;
         transition: background-color 0.12s ease, border-color 0.12s ease;
+    }
+    .rally-shot-row::before {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        background-color: #f59e0b;
     }
     .rally-shot-row:hover,
     .rally-shot-row.active {
@@ -206,10 +227,10 @@
         color: #ffffff;
         border-color: #64748b;
     }
-    .rally-shot-row.fam-attack { border-left-color: #ef4444; }
-    .rally-shot-row.fam-deep { border-left-color: #38bdf8; }
-    .rally-shot-row.fam-soft { border-left-color: #22c55e; }
-    .rally-shot-row.fam-flat { border-left-color: #facc15; }
+    .rally-shot-row.fam-attack::before { background-color: #ef4444; }
+    .rally-shot-row.fam-deep::before { background-color: #38bdf8; }
+    .rally-shot-row.fam-soft::before { background-color: #22c55e; }
+    .rally-shot-row.fam-flat::before { background-color: #facc15; }
     .rally-role-dot {
         display: inline-block;
         width: 7px;
@@ -360,8 +381,8 @@
         <div id="startAnalysisCard" class="col-12 mb-4" {% if is_running %}style="display: none;"{% endif %}>
             <div class="card h-100">
                 <div class="card-body text-center py-5">
-                    <h3 class="h5 mb-3">Analysis Not Started</h3>
-                    <p class="mb-3">This video has not been analyzed yet.</p>
+                    <h3 class="h5 mb-2">Ready to analyze</h3>
+                    <p class="mb-3 text-muted">Confirm the racket hand and court options, then start the run.</p>
                     <div class="mx-auto text-start border rounded p-3 bg-light mb-4" style="max-width: 540px;">
                         <div class="mb-3">
                             <label for="startDominantHandSelect" class="form-label small fw-semibold mb-1">
@@ -380,7 +401,7 @@
                             </label>
                         </div>
                         <p class="small text-muted mb-2">
-                            Optional: uses initial frames and white court lines to build a metric 3D court scene and map your exact court coordinates. Leave off for faster shot-only analysis.
+                            Uses visible white lines to map court positions in meters. Leave off for faster shot-only checks.
                         </p>
                         <div id="startCourtRegionGroup" {% if not analysis.enable_3d_court_world %}style="display: none;"{% endif %}>
                             <label for="startCourtRegionSelect" class="form-label small fw-semibold mb-1">Visible Court Region</label>
@@ -410,14 +431,14 @@
                 {% if is_game_analysis %}
                 <div class="col-6 col-lg-3">
                     <div class="kpi-tile">
-                        <div class="kpi-label">Analysis Mode</div>
+                        <div class="kpi-label"><span class="kpi-dot" aria-hidden="true"></span>Analysis Mode</div>
                         <div class="kpi-value">{{ analysis.get_shot_type_display }}</div>
                         <div class="small text-muted">Court &amp; Rally Tracking · {{ rally_stats.players_detected|default:0 }} players</div>
                     </div>
                 </div>
                 <div class="col-6 col-lg-3">
-                    <div class="kpi-tile" style="border-left-color: #0284c7;">
-                        <div class="kpi-label">Rally Length &amp; Tempo</div>
+                    <div class="kpi-tile">
+                        <div class="kpi-label"><span class="kpi-dot" style="background-color: #0284c7;" aria-hidden="true"></span>Rally Length &amp; Tempo</div>
                         <div class="kpi-value">{{ rally_stats.stroke_count|default:0 }} strokes</div>
                         <div class="small text-muted">
                             {{ rally_stats.rally_duration_s|default:0|floatformat:2 }}s · {% if rally_stats.avg_stroke_interval_s is not None %}{{ rally_stats.avg_stroke_interval_s|floatformat:2 }}s/shot{% else %}N/A{% endif %}
@@ -425,8 +446,8 @@
                     </div>
                 </div>
                 <div class="col-6 col-lg-3">
-                    <div class="kpi-tile" style="border-left-color: #d97706;">
-                        <div class="kpi-label">Shot Depth Profile</div>
+                    <div class="kpi-tile">
+                        <div class="kpi-label"><span class="kpi-dot" style="background-color: #d97706;" aria-hidden="true"></span>Shot Depth Profile</div>
                         <div class="kpi-value">{% if rally_stats.depth_distribution.avg_target_depth_m is not None %}{{ rally_stats.depth_distribution.avg_target_depth_m|floatformat:2 }}m avg{% else %}N/A{% endif %}</div>
                         <div class="small text-muted">
                             Front {{ rally_stats.depth_distribution.front.pct|default:0|floatformat:0 }}% · Mid {{ rally_stats.depth_distribution.mid.pct|default:0|floatformat:0 }}% · Deep {{ rally_stats.depth_distribution.deep.pct|default:0|floatformat:0 }}%
@@ -434,8 +455,8 @@
                     </div>
                 </div>
                 <div class="col-6 col-lg-3">
-                    <div class="kpi-tile" style="border-left-color: #16a34a;">
-                        <div class="kpi-label">Direction &amp; Coverage</div>
+                    <div class="kpi-tile">
+                        <div class="kpi-label"><span class="kpi-dot" style="background-color: #16a34a;" aria-hidden="true"></span>Direction &amp; Coverage</div>
                         <div class="kpi-value">
                             {% if rally_stats.direction_distribution.straight.pct is not None %}{{ rally_stats.direction_distribution.straight.pct|floatformat:0 }}% str · {{ rally_stats.direction_distribution.cross.pct|default:0|floatformat:0 }}% cross{% else %}N/A{% endif %}
                         </div>
@@ -445,14 +466,14 @@
                 {% else %}
                 <div class="col-6 col-lg-3">
                     <div class="kpi-tile">
-                        <div class="kpi-label">Shot &amp; Pose Engine</div>
+                        <div class="kpi-label"><span class="kpi-dot" aria-hidden="true"></span>Shot &amp; Pose Engine</div>
                         <div class="kpi-value">{{ analysis.get_shot_type_display }}</div>
                         <div class="small text-muted">{% if hit_footwork or analysis.analysis_summary.footwork_3d %}3D Pose &amp; Motion Tracking{% else %}Motion &amp; Shuttle Tracking{% endif %}</div>
                     </div>
                 </div>
                 <div class="col-6 col-lg-3">
-                    <div class="kpi-tile" style="border-left-color: #0284c7;">
-                        <div class="kpi-label">Total Shot Duration</div>
+                    <div class="kpi-tile">
+                        <div class="kpi-label"><span class="kpi-dot" style="background-color: #0284c7;" aria-hidden="true"></span>Total Shot Duration</div>
                         <div class="kpi-value">
                             {% if total_shot_duration is not None %}{{ total_shot_duration|floatformat:3 }}s{% else %}N/A{% endif %}
                         </div>
@@ -462,8 +483,8 @@
                     </div>
                 </div>
                 <div class="col-6 col-lg-3">
-                    <div class="kpi-tile" style="border-left-color: #d97706;">
-                        <div class="kpi-label">Hit Elbow Extension</div>
+                    <div class="kpi-tile">
+                        <div class="kpi-label"><span class="kpi-dot" style="background-color: #d97706;" aria-hidden="true"></span>Hit Elbow Extension</div>
                         <div class="kpi-value">
                             {{ analysis.analysis_summary.angles.hit|default_if_none:"N/A"|floatformat:1 }}°
                             {% with hdiff=analysis.analysis_summary.angle_differences.hit %}
@@ -478,8 +499,8 @@
                     </div>
                 </div>
                 <div class="col-6 col-lg-3">
-                    <div class="kpi-tile" style="border-left-color: #16a34a;">
-                        <div class="kpi-label">{% if hit_footwork %}3D Footwork Base{% else %}Shuttle Tracking{% endif %}</div>
+                    <div class="kpi-tile">
+                        <div class="kpi-label"><span class="kpi-dot" style="background-color: #16a34a;" aria-hidden="true"></span>{% if hit_footwork %}3D Footwork Base{% else %}Shuttle Tracking{% endif %}</div>
                         {% if hit_footwork %}
                         <div class="kpi-value">{{ hit_footwork.stance_width_m|default_if_none:"N/A" }}m stance</div>
                         <div class="small text-muted">
@@ -582,7 +603,7 @@
             <div class="card dashboard-card mb-3">
                 <div class="card-header d-flex justify-content-between align-items-center py-2">
                     <h3 class="h6 mb-0"><i class="fas fa-film me-2"></i>{% if is_game_analysis %}Match Snapshots{% else %}Shot Key Frames{% endif %}</h3>
-                    <small style="opacity: 0.85;">Click a frame to seek video</small>
+                    <small style="opacity: 0.85;">Click any frame to jump</small>
                 </div>
                 <div class="card-body p-2">
                     <div class="row g-2">
@@ -1273,10 +1294,10 @@
                                     <select id="courtRegionSelect" class="form-select form-select-sm w-auto bg-dark text-light border-secondary">
                                         <option value="left_rear_to_net" {% if analysis.court_region == 'left_rear_to_net' or analysis.court_region == 'half' %}selected{% endif %}>Partial Side: Left Rear Corner → Net (Extrapolates Full Court)</option>
                                         <option value="right_rear_to_net" {% if analysis.court_region == 'right_rear_to_net' %}selected{% endif %}>Partial Side: Right Rear Corner → Net (Extrapolates Full Court)</option>
-                                        <option value="full" {% if analysis.court_region == 'full' %}selected{% endif %}>Full Court Top-Down (6.10m × 13.40m)</option>
-                                        <option value="half">Half Court Top-Down (6.10m × 6.70m)</option>
-                                        <option value="singles_full">Singles Full (5.18m × 13.40m)</option>
-                                        <option value="singles_half">Singles Half (5.18m × 6.70m)</option>
+                                        <option value="full" {% if analysis.court_region == 'full' %}selected{% endif %}>Full Court Top-Down — Outer Lines (6.10m × 13.40m)</option>
+                                        <option value="half">Half Court Top-Down — Outer Lines (6.10m × 6.70m)</option>
+                                        <option value="singles_full" {% if analysis.court_region == 'singles_full' %}selected{% endif %}>Singles Full — Click Inner Singles Lines (5.18m × 13.40m)</option>
+                                        <option value="singles_half" {% if analysis.court_region == 'singles_half' %}selected{% endif %}>Singles Half — Click Inner Singles Lines (5.18m × 6.70m)</option>
                                     </select>
                                     <button id="autoDetectCourtBtn" type="button" class="btn btn-sm btn-outline-warning">Auto-Detect</button>
                                     <button id="saveCalibrationBtn" type="button" class="btn btn-sm btn-info" disabled>Save &amp; Extrapolate Court</button>
@@ -1303,7 +1324,7 @@
                                 </div>
 
                                 <div id="rallyShotInspector" class="rally-inspector mb-2">
-                                    Hover a shot to preview its court arrow · Click to jump to that moment in the video
+                                    Hover a shot to preview its court arrow. Click to jump to that frame.
                                 </div>
 
                                 <div id="rallyStrokeTimeline">
@@ -1388,6 +1409,7 @@
 {% endblock %}
 
 {% block extra_js %}
+<script src="https://code.jquery.com/jquery-3.7.1.min.js" integrity="sha384-1H217gwSVyLSIfaLxHbE7dRb3v4mYCKbpQvzx0cegeju1MVsGrX5xXxAvs/HgeFs" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
     function getCsrfToken() {
         const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
@@ -2119,6 +2141,18 @@
                 'Far-Right Outer Corner',
                 'Right Net Post Base',
                 'Left Net Post Base'
+            ],
+            singles_full: [
+                'Far-Left Inner Singles Corner (0.46m, 0m)',
+                'Far-Right Inner Singles Corner (5.64m, 0m)',
+                'Near-Right Inner Singles Corner (5.64m, 13.40m)',
+                'Near-Left Inner Singles Corner (0.46m, 13.40m)'
+            ],
+            singles_half: [
+                'Far-Left Inner Singles Corner (0.46m, 0m)',
+                'Far-Right Inner Singles Corner (5.64m, 0m)',
+                'Right Singles Net Point (5.64m, 6.70m)',
+                'Left Singles Net Point (0.46m, 6.70m)'
             ]
         };
 
@@ -2230,14 +2264,25 @@
             try { rallyParsedData = JSON.parse(rallyJsonEl.textContent); } catch (err) { rallyParsedData = null; }
         }
 
+        let courtWorldParsed = null;
         const courtWorldEl = document.getElementById('court-world-json');
-        if (courtWorldEl && !rallyParsedData) {
+        if (courtWorldEl) {
             try {
-                const courtWorldParsed = JSON.parse(courtWorldEl.textContent);
-                if (courtWorldParsed) renderCourtMarkers(courtWorldParsed);
+                courtWorldParsed = JSON.parse(courtWorldEl.textContent);
+                if (courtWorldParsed && !rallyParsedData) renderCourtMarkers(courtWorldParsed);
             } catch (err) {
                 console.warn('Invalid court world JSON');
             }
+        }
+
+        function getActiveCourtDims() {
+            if (courtWorldParsed && Array.isArray(courtWorldParsed.court_dimensions_m) && courtWorldParsed.court_dimensions_m.length >= 2) {
+                return [
+                    Number(courtWorldParsed.court_dimensions_m[0]) || 6.10,
+                    Number(courtWorldParsed.court_dimensions_m[1]) || 13.40
+                ];
+            }
+            return [6.10, 13.40];
         }
 
         function renderRallyOverlay(rallyData, roleFilter) {
@@ -2245,8 +2290,9 @@
             if (!markersGroup || !rallyData) return;
             markersGroup.replaceChildren();
             const svgNs = "http://www.w3.org/2000/svg";
-            const toSvgX = (xm) => Math.max(4, Math.min(301, (xm / 6.10) * 305));
-            const toSvgY = (ym) => Math.max(4, Math.min(666, (ym / 13.40) * 670));
+            const [courtWidthM, courtLengthM] = getActiveCourtDims();
+            const toSvgX = (xm) => Math.max(4, Math.min(301, (xm / courtWidthM) * 305));
+            const toSvgY = (ym) => Math.max(4, Math.min(666, (ym / courtLengthM) * 670));
             const activeRole = roleFilter || 'all';
 
             const roleColors = { near: '#38bdf8', far: '#f59e0b' };
@@ -2309,8 +2355,9 @@
             if ([ox, oy, lx, ly].some(v => typeof v !== 'number')) return;
 
             const svgNs = "http://www.w3.org/2000/svg";
-            const toSvgX = (xm) => Math.max(4, Math.min(301, (xm / 6.10) * 305));
-            const toSvgY = (ym) => Math.max(4, Math.min(666, (ym / 13.40) * 670));
+            const [courtWidthM, courtLengthM] = getActiveCourtDims();
+            const toSvgX = (xm) => Math.max(4, Math.min(301, (xm / courtWidthM) * 305));
+            const toSvgY = (ym) => Math.max(4, Math.min(666, (ym / courtLengthM) * 670));
             const x1 = toSvgX(ox), y1 = toSvgY(oy), x2 = toSvgX(lx), y2 = toSvgY(ly);
 
             const line = document.createElementNS(svgNs, 'line');
@@ -2344,7 +2391,7 @@
         }
 
         const inspectorEl = document.getElementById('rallyShotInspector');
-        const defaultInspectorText = 'Hover a shot to preview its court arrow · Click to jump to that moment in the video';
+        const defaultInspectorText = 'Hover a shot to preview its court arrow. Click to jump to that frame.';
         let currentRoleFilter = 'all';
 
         function formatInspector(s) {
@@ -2516,6 +2563,13 @@
                         extrapolatedLines = data.extrapolated_lines || [];
                         drawCalibrationCanvas();
                         if (data.court_world_3d) {
+                            courtWorldParsed = data.court_world_3d;
+                        }
+                        if (data.rally_analysis) {
+                            rallyParsedData = data.rally_analysis;
+                            renderRallyOverlay(rallyParsedData, currentRoleFilter);
+                            drawRallyShotArrow(null);
+                        } else if (data.court_world_3d) {
                             renderCourtMarkers(data.court_world_3d);
                         }
                     } else {

@@ -6,7 +6,7 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <div>
         <h1 class="h3 mb-1"><i class="fas fa-chart-line me-2"></i>Progress Trends</h1>
-        <p class="mb-0 small" style="opacity: 0.9;">{% if is_rally_view %}Track rally length, tempo, shot depth, directional mix, and court coverage across match sessions{% else %}Track elbow extension, footwork, and shuttle launch speed across analyzed sessions{% endif %}</p>
+        <p class="mb-0 small" style="color: #FCFFEF;">{% if is_rally_view %}Track rally length, tempo, shot depth, and court coverage across match sessions.{% else %}Track elbow angle, footwork, and launch speed across sessions.{% endif %}</p>
     </div>
     <div class="d-flex flex-wrap align-items-center gap-1">
         {% for val, label in shot_choices %}

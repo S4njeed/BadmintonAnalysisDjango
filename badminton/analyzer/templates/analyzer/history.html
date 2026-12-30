@@ -1,21 +1,21 @@
 {% extends 'analyzer/base.html' %}
 
-{% block title %}Analysis History - Smart Badminton Coach{% endblock %}
+{% block title %}Analysis History - KineticPoseAI{% endblock %}
 
 {% block content %}
 <div class="mb-4">
-    <h1 class="h2 mb-3">
+    <h1 class="h2 mb-1">
         <i class="fas fa-history me-2"></i>
         Analysis History
     </h1>
-    <p class="text-muted">
-        View, filter, compare, and manage your previous video analyses
+    <p class="mb-0" style="color: #FCFFEF;">
+        Filter, compare, or open your saved analyses.
     </p>
 </div>
 
 <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
     {% for value, label in shot_choices %}
-        <a href="?shot_type={{ value }}" class="btn btn-sm {% if selected_shot == value %}btn-primary{% else %}btn-outline-secondary{% endif %}">
+        <a href="?shot_type={{ value }}" class="btn btn-sm {% if selected_shot == value %}btn-dark{% else %}btn-light{% endif %}">
             {{ label }}
         </a>
     {% endfor %}
@@ -140,11 +140,11 @@
             {% endif %}
         {% else %}
             <div class="text-center py-5">
-                <i class="fas fa-video mb-3" style="font-size: 3rem; color: #ddd;"></i>
-                <h3 class="h5">No Analyses Found</h3>
-                <p class="text-muted">No analyses match the current filter.</p>
+                <i class="fas fa-video mb-3" style="font-size: 3rem; color: #64748b;"></i>
+                <h3 class="h5">No matching analyses</h3>
+                <p class="text-muted">No saved analyses match this filter.</p>
                 <a href="{% url 'analyzer:upload_video' %}" class="btn btn-primary mt-2">
-                    <i class="fas fa-upload me-2"></i> Upload Video
+                    <i class="fas fa-upload me-2" aria-hidden="true"></i>Upload video
                 </a>
             </div>
         {% endif %}

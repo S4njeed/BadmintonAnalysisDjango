@@ -1,13 +1,13 @@
 {% extends 'analyzer/base.html' %}
 
-{% block title %}Upload Video - Smart Badminton Coach{% endblock %}
+{% block title %}Upload Video - KineticPoseAI{% endblock %}
 
 {% block content %}
 <div class="row justify-content-center">
     <div class="col-lg-8">
         <div class="card mb-4">
             <div class="card-header bg-primary text-white">
-                <h2 class="h4 mb-0">Upload Video for Analysis</h2>
+                <h2 class="h4 mb-0">Upload video</h2>
             </div>
             <div class="card-body">
                 <form method="post" enctype="multipart/form-data">
@@ -24,7 +24,7 @@
                             <div class="text-danger small">{{ form.input_video.errors }}</div>
                         {% endif %}
                         <div class="form-text text-muted">
-                            Supported formats: MP4, MOV, AVI, MKV, WEBM. Maximum size: 100MB
+                            MP4, MOV, AVI, MKV, or WEBM &middot; up to 100 MB
                         </div>
                     </div>
                     
@@ -40,7 +40,7 @@
                             <button type="button" class="btn btn-sm btn-outline-success quick-shot-btn" data-shot="drop_shot">Fast Drop Shot</button>
                         </div>
                         <div class="form-text text-muted">
-                            Pick from 29 badminton shot variations grouped by category, or select Game / Match Analysis for full rally tracking.
+                            Choose one of 29 shot variations, or Game / Match Analysis for a full rally breakdown.
                         </div>
                         {% if form.shot_type.errors %}
                             <div class="text-danger small">{{ form.shot_type.errors }}</div>
@@ -49,7 +49,7 @@
 
                     <div class="mb-4">
                         <label class="form-label">
-                            <i class="fas fa-hand-paper me-2"></i>Dominant Hand (Racket Arm)
+                            <i class="fas fa-hand-paper me-2"></i>Racket hand
                         </label>
                         <div class="d-flex flex-wrap gap-4">
                             {% for radio in form.dominant_hand %}
@@ -65,7 +65,7 @@
                             <div class="text-danger small">{{ form.dominant_hand.errors }}</div>
                         {% endif %}
                         <div class="form-text text-muted">
-                            Choose Left-Handed for left-arm racket players, or Auto-Detect to infer from shuttle contact &amp; swing height.
+                            Pick Left-Handed for left-arm players, or Auto-Detect to infer it from the clip.
                         </div>
                     </div>
                     
@@ -81,27 +81,27 @@
                             <div class="card-body bg-light">
                                 <div class="mb-3">
                                     <label for="{{ form.process_interval.id_for_label }}" class="form-label">
-                                        Frame Skip Interval
+                                        Frame skip
                                     </label>
                                     {{ form.process_interval }}
                                     {% if form.process_interval.errors %}
                                         <div class="text-danger small">{{ form.process_interval.errors }}</div>
                                     {% endif %}
                                     <div class="form-text text-muted">
-                                        Process every Nth frame. Higher values = faster but less accurate.
+                                        Analyze every Nth frame. Higher values finish faster with less detail.
                                     </div>
                                 </div>
                                 
                                 <div>
                                     <label for="{{ form.source_fps.id_for_label }}" class="form-label">
-                                        Source Video FPS (optional)
+                                        Source FPS (optional)
                                     </label>
                                     {{ form.source_fps }}
                                     {% if form.source_fps.errors %}
                                         <div class="text-danger small">{{ form.source_fps.errors }}</div>
                                     {% endif %}
                                     <div class="form-text text-muted">
-                                        Leave empty for auto-detection. Specify if known (e.g., 30, 60, 120).
+                                        Leave blank for auto-detection, or enter a known rate (for example 30, 60, or 120).
                                     </div>
                                 </div>
 
@@ -110,10 +110,10 @@
                                 <div class="form-check form-switch mb-2">
                                     {{ form.enable_3d_court_world }}
                                     <label class="form-check-label fw-semibold" for="{{ form.enable_3d_court_world.id_for_label }}">
-                                        Enable 3D Court World Positioning (White Court Lines)
+                                        3D court positioning
                                     </label>
                                     <div class="form-text text-muted">
-                                        Optional: uses initial frames and white court lines to build a metric 3D court scene for exact player positioning. Leave off for faster shot-only analysis.
+                                        Uses visible white court lines to map floor positions in meters. Turn off for faster shot-only checks.
                                     </div>
                                 </div>
 
@@ -163,23 +163,17 @@
                     </script>
                     
                     <div class="alert alert-info" role="alert">
-                        <h5 class="alert-heading">
-                            <i class="fas fa-info-circle me-2"></i>Processing Information
-                        </h5>
-                        <p>
-                            Analysis can take several minutes depending on video length and settings.
-                            You'll be redirected to the analysis page where you can track progress.
+                        <p class="mb-1">
+                            <strong>Before you start:</strong> Processing time depends on clip length and frame skip. After upload, you will go straight to the analysis page to track progress and start the run.
                         </p>
-                        <hr>
                         <div class="small mb-0">
-                            <strong>Tips for faster processing:</strong> For longer videos, 
-                            increase the frame skip interval to analyze fewer frames.
+                            On longer videos, raise frame skip to finish faster.
                         </div>
                     </div>
                     
                     <div class="text-center mt-4">
                         <button type="submit" class="btn btn-primary btn-lg">
-                            <i class="fas fa-upload me-2"></i>Upload & Analyze
+                            <i class="fas fa-upload me-2" aria-hidden="true"></i>Upload and continue
                         </button>
                     </div>
                 </form>

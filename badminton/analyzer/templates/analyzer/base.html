@@ -3,28 +3,94 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}BadmintonKineticPose{% endblock %}</title>
+    <meta name="description" content="{% block meta_description %}KineticPoseAI — single-camera 3D badminton biomechanics, shuttle tracking, and BWF court rally analysis.{% endblock %}">
+    <title>{% block title %}KineticPoseAI{% endblock %}</title>
     
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-9ndCyUaIbzAi2FUVXJi0CjmCapSmO7SnpJef0486qhLnuZ2cdeRhO02iuK6FUUVM" crossorigin="anonymous" referrerpolicy="no-referrer">
     
     <!-- Font Awesome -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" integrity="sha384-3B6NwesSXE7YJlcLI9RpRqGf2p/EgVH8BgoKTaUrmKNDkHPStTQ3EyoYjCGXaOTS" crossorigin="anonymous" referrerpolicy="no-referrer">
     
-    <!-- Google Fonts - Roboto -->
-    <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap" rel="stylesheet">
+    <!-- Google Fonts - Work Sans -->
+    <link href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     
     <style>
+        :root {
+            --kp-terracotta: #9D585C;
+            --kp-terracotta-deep: #7D4145;
+            --kp-maroon: #6E383C;
+            --kp-rose-soft: #F5E6E7;
+            --kp-teal: #44655F;
+            --kp-teal-hover: #35524D;
+            --kp-cream: #FCFFEF;
+            --kp-cream-subtle: #f4f7ec;
+            --kp-slate-900: #0f172a;
+            --kp-ink: #1e293b;
+            --kp-muted: #475569;
+            --kp-nav-accent: #E8A6AA;
+        }
+
+        .kp-skip-link {
+            position: fixed;
+            top: 0.5rem;
+            left: 0.5rem;
+            z-index: 2000;
+            background-color: var(--kp-cream);
+            color: var(--kp-slate-900);
+            padding: 0.5rem 0.9rem;
+            border-radius: 0.4rem;
+            border: 2px solid var(--kp-teal);
+            font-weight: 600;
+            text-decoration: none;
+            transform: translateY(-200%);
+            transition: transform 0.15s ease;
+        }
+
+        .kp-skip-link:focus,
+        .kp-skip-link:focus-visible {
+            transform: translateY(0);
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after {
+                animation-delay: 0.01ms !important;
+                animation-duration: 0.01ms !important;
+                animation-iteration-count: 1 !important;
+                transition-duration: 0.01ms !important;
+                scroll-behavior: auto !important;
+            }
+        }
+
+        ::selection {
+            background-color: var(--kp-teal);
+            color: var(--kp-cream);
+        }
+
+        :focus-visible {
+            outline: 2px solid var(--kp-teal);
+            outline-offset: 2px;
+        }
+
+        .navbar :focus-visible {
+            outline: 2px solid var(--kp-cream);
+            outline-offset: 2px;
+        }
+
         body {
             padding-top: 56px;
             min-height: 100vh;
             display: flex;
             flex-direction: column;
-            background-color: #9D585C;
+            background-color: var(--kp-terracotta);
+            background-image: radial-gradient(circle at 50% 0%, rgba(252, 255, 239, 0.08), transparent 62%);
             color: #FFFFFF;
-            font-family: 'Roboto', sans-serif;
-            /* Thicker badminton court-like background pattern */
-            background-image: linear-gradient(to right, rgba(255, 255, 255, 0.2) 3px, transparent 3px), linear-gradient(to bottom, rgba(255, 255, 255, 0.2) 3px, transparent 3px);
-            background-size: 40px 40px; /* Adjust size of the pattern for thicker lines */
+            font-family: 'Work Sans', system-ui, -apple-system, sans-serif;
+            line-height: 1.5;
         }
         
         .content {
@@ -34,21 +100,21 @@
         
         .footer {
             margin-top: auto;
-            padding: 1rem 0;
-            background-color: #9D585C;
-            color: #000000;
+            padding: 1.1rem 0;
+            background-color: var(--kp-terracotta-deep);
+            border-top: 1px solid rgba(252, 255, 239, 0.16);
+            color: var(--kp-cream);
+        }
+
+        .footer-subtitle {
+            color: #F5E6E7;
         }
         
         .card {
-            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-            transition: all 0.3s ease;
-            background-color: #FCFFEF;
-            border: 1px solid #44655F; /* Added subtle border */
-        }
-        
-        .card:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 8px 15px rgba(0, 0, 0, 0.1);
+            box-shadow: 0 4px 10px rgba(15, 23, 42, 0.12);
+            background-color: var(--kp-cream);
+            color: var(--kp-ink);
+            border: 1px solid var(--kp-teal);
         }
         
         .progress {
@@ -67,7 +133,7 @@
 
         /* Navbar styling */
         .navbar {
-            background-color: #000000 !important;
+            background-color: #000000;
         }
 
         .nav-link {
@@ -75,11 +141,11 @@
         }
 
         .nav-link:hover {
-            color: #9D585C !important;
+            color: var(--kp-nav-accent) !important;
         }
 
         .nav-link.active {
-            color: #9D585C !important;
+            color: var(--kp-nav-accent) !important;
         }
 
         .navbar-brand {
@@ -102,30 +168,53 @@
 
         /* Button styling */
         .btn-primary {
+            --bs-btn-bg: #44655F;
+            --bs-btn-border-color: #44655F;
+            --bs-btn-color: #FCFFEF;
+            --bs-btn-hover-bg: #35524D;
+            --bs-btn-hover-border-color: #35524D;
+            --bs-btn-hover-color: #FFFFFF;
+            --bs-btn-active-bg: #2B4540;
+            --bs-btn-active-border-color: #2B4540;
+            --bs-btn-active-color: #FFFFFF;
+            --bs-btn-disabled-bg: #44655F;
+            --bs-btn-disabled-border-color: #44655F;
+            --bs-btn-focus-shadow-rgb: 68, 101, 95;
             background-color: #44655F;
             border-color: #44655F;
-            transition: background-color 0.3s ease, border-color 0.3s ease; /* Add transition for hover effect */
+            transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
         }
 
         .btn-primary:hover {
-            background-color: #3a544f;
-            border-color: #3a544f;
-            transform: translateY(-1px); /* Subtle lift on hover */
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2); /* Subtle shadow on hover */
+            background-color: #35524D;
+            border-color: #35524D;
+            transform: translateY(-1px);
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
         }
 
         .btn-outline-primary {
+            --bs-btn-color: #44655F;
+            --bs-btn-border-color: #44655F;
+            --bs-btn-hover-bg: #44655F;
+            --bs-btn-hover-border-color: #44655F;
+            --bs-btn-hover-color: #FCFFEF;
+            --bs-btn-active-bg: #35524D;
+            --bs-btn-active-border-color: #35524D;
+            --bs-btn-active-color: #FCFFEF;
+            --bs-btn-disabled-color: #44655F;
+            --bs-btn-disabled-border-color: #44655F;
+            --bs-btn-focus-shadow-rgb: 68, 101, 95;
             color: #44655F;
             border-color: #44655F;
-            transition: background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease; /* Add transition for hover effect */
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
         }
 
         .btn-outline-primary:hover {
             background-color: #44655F;
             border-color: #44655F;
-            color: #FCFFEF !important; /* Change text color on hover */
-            transform: translateY(-1px); /* Subtle lift on hover */
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2); /* Subtle shadow on hover */
+            color: #FCFFEF !important;
+            transform: translateY(-1px);
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
         }
 
         /* Form styling */
@@ -154,7 +243,8 @@
 
         /* Table styling */
         .table {
-            color: #000000;
+            color: var(--kp-ink);
+            font-variant-numeric: tabular-nums;
         }
 
         .table-hover tbody tr:hover {
@@ -163,72 +253,94 @@
 
         /* Badge styling */
         .badge {
-            background-color: #44655F;
+            background-color: var(--kp-teal);
+            font-variant-numeric: tabular-nums;
+        }
+
+        .text-muted {
+            color: var(--kp-muted) !important;
+        }
+
+        .alert-info {
+            background-color: #e8f0ed;
+            border-color: var(--kp-teal);
+            color: var(--kp-ink);
         }
     </style>
     
     {% block extra_css %}{% endblock %}
 </head>
 <body>
+    <a class="kp-skip-link" href="#main-content">Skip to main content</a>
     <!-- Navigation -->
-    <nav class="navbar navbar-expand-lg navbar-dark bg-primary fixed-top">
+    <nav class="navbar navbar-expand-lg navbar-dark fixed-top">
         <div class="container">
-            <a class="navbar-brand" href="{% url 'analyzer:home' %}">
-                🏸 KineticPoseAI
+            <a class="navbar-brand d-inline-flex align-items-center gap-2" href="{% url 'analyzer:home' %}">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 19l-5-11 5 2 5-2-5 11z"/>
+                    <circle cx="12" cy="19" r="2" fill="#E8A6AA" stroke="none"/>
+                    <path d="M7 8c1.5-2.5 8.5-2.5 10 0"/>
+                </svg>
+                <span>KineticPoseAI</span>
             </a>
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav" aria-controls="navbarNav" aria-expanded="false" aria-label="Toggle navigation">
                 <span class="navbar-toggler-icon"></span>
             </button>
             <div class="collapse navbar-collapse" id="navbarNav">
                 <ul class="navbar-nav ms-auto">
                     <li class="nav-item">
-                        <a class="nav-link {% if request.path == '/' %}active{% endif %}" href="{% url 'analyzer:home' %}">Home</a>
+                        <a class="nav-link {% if request.path == '/' %}active{% endif %}" {% if request.path == '/' %}aria-current="page"{% endif %} href="{% url 'analyzer:home' %}">Home</a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if 'upload' in request.path %}active{% endif %}" href="{% url 'analyzer:upload_video' %}">Upload Video</a>
+                        <a class="nav-link {% if 'upload' in request.path %}active{% endif %}" {% if 'upload' in request.path %}aria-current="page"{% endif %} href="{% url 'analyzer:upload_video' %}">Upload Video</a>
                     </li>
                     <li class="nav-item">
-                        <a class="nav-link {% if 'history' in request.path %}active{% endif %}" href="{% url 'analyzer:analysis_history' %}">History</a>
+                        <a class="nav-link {% if 'history' in request.path %}active{% endif %}" {% if 'history' in request.path %}aria-current="page"{% endif %} href="{% url 'analyzer:analysis_history' %}">History</a>
                     </li>
                     {% if user.is_authenticated %}
-                    <li class="nav-item">
-                        <a class="nav-link {% if 'progress' in request.path %}active{% endif %}" href="{% url 'analyzer:progress_dashboard' %}">Progress</a>
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle {% if 'progress' in request.path or 'compare' in request.path %}active{% endif %}" href="#" id="insightsDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                            Insights
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="insightsDropdown">
+                            <li>
+                                <a class="dropdown-item" {% if 'progress' in request.path %}aria-current="page"{% endif %} href="{% url 'analyzer:progress_dashboard' %}">
+                                    <i class="fas fa-chart-line me-2" aria-hidden="true"></i>Progress Trends
+                                </a>
+                            </li>
+                            <li>
+                                <a class="dropdown-item" {% if 'compare' in request.path %}aria-current="page"{% endif %} href="{% url 'analyzer:compare_analyses' %}">
+                                    <i class="fas fa-columns me-2" aria-hidden="true"></i>Compare Sessions
+                                </a>
+                            </li>
+                        </ul>
                     </li>
-                    <li class="nav-item">
-                        <a class="nav-link {% if 'compare' in request.path %}active{% endif %}" href="{% url 'analyzer:compare_analyses' %}">Compare</a>
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" id="navbarDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false">
+                            <i class="fas fa-user me-1" aria-hidden="true"></i>{{ user.username }}
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="navbarDropdown">
+                            <li>
+                                <form action="{% url 'logout' %}" method="post" class="m-0">
+                                    {% csrf_token %}
+                                    <button type="submit" class="dropdown-item">
+                                        <i class="fas fa-sign-out-alt me-1" aria-hidden="true"></i>Logout
+                                    </button>
+                                </form>
+                            </li>
+                        </ul>
                     </li>
-                    {% endif %}
-                    {# Authentication Links #}
-                    {% if user.is_authenticated %}
-                        <li class="nav-item dropdown">
-                            <a class="nav-link dropdown-toggle" href="#" id="navbarDropdown" role="button" data-bs-toggle="dropdown" aria-expanded="false">
-                                <i class="fas fa-user me-1"></i> {{ user.username }}
-                            </a>
-                            <ul class="dropdown-menu dropdown-menu-end" aria-labelledby="navbarDropdown">
-                                {# Add links to profile, settings etc. here if needed #}
-                                {# <li><a class="dropdown-item" href="#">Profile</a></li> #}
-                                {# <li><hr class="dropdown-divider"></li> #}
-                                <li>
-                                    <form id="logout-form" action="{% url 'logout' %}" method="post" style="display: none;">
-                                        {% csrf_token %}
-                                    </form>
-                                    <a class="dropdown-item" href="#" onclick="document.getElementById('logout-form').submit(); return false;">
-                                        <i class="fas fa-sign-out-alt me-1"></i> Logout
-                                    </a>
-                                </li>
-                            </ul>
-                        </li>
                     {% else %}
-                        <li class="nav-item">
-                            <a class="nav-link {% if 'login' in request.path %}active{% endif %}" href="{% url 'login' %}">
-                                <i class="fas fa-sign-in-alt me-1"></i> Login
-                            </a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link {% if 'signup' in request.path %}active{% endif %}" href="{% url 'signup' %}">
-                                <i class="fas fa-user-plus me-1"></i> Sign Up
-                            </a>
-                        </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if 'login' in request.path %}active{% endif %}" {% if 'login' in request.path %}aria-current="page"{% endif %} href="{% url 'login' %}">
+                            <i class="fas fa-sign-in-alt me-1" aria-hidden="true"></i>Login
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link {% if 'signup' in request.path %}active{% endif %}" {% if 'signup' in request.path %}aria-current="page"{% endif %} href="{% url 'signup' %}">
+                            <i class="fas fa-user-plus me-1" aria-hidden="true"></i>Sign Up
+                        </a>
+                    </li>
                     {% endif %}
                 </ul>
             </div>
@@ -236,8 +348,18 @@
     </nav>
 
     <!-- Main Content -->
-    <main class="content">
+    <main id="main-content" class="content" tabindex="-1">
         <div class="container">
+            {% if messages %}
+            <div class="mb-3" aria-live="polite">
+                {% for message in messages %}
+                <div class="alert alert-{% if message.level_tag == 'error' %}danger{% elif message.level_tag == 'debug' %}secondary{% else %}{{ message.level_tag|default:'info' }}{% endif %} alert-dismissible fade show" role="{% if message.level_tag == 'error' %}alert{% else %}status{% endif %}">
+                    {{ message }}
+                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+                </div>
+                {% endfor %}
+            </div>
+            {% endif %}
             {% block content %}{% endblock %}
         </div>
     </main>
@@ -246,25 +368,20 @@
     <footer class="footer">
         <div class="container">
             <div class="text-center">
-                <p class="mb-0">&copy; {% now "Y" %} Smart Badminton Coach</p>
-                <small class="text-muted">Smart Badminton Analysis Platform</small>
+                <p class="mb-0 fw-semibold">&copy; {% now "Y" %} KineticPoseAI</p>
+                <small class="footer-subtitle">Badminton Biomechanics &amp; Match Analytics</small>
             </div>
         </div>
     </footer>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js" integrity="sha384-geWF76RCwLtnZ8qwWowPQNguL3RmwHVBC9FhGdlKrxdiJJigb/j/68SIy3Te4Bkz" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     
-    <!-- jQuery -->
-    <script src="https://code.jquery.com/jquery-3.7.1.min.js" integrity="sha384-1H217gwSVyLSIfaLxHbE7dRb3v4mYCKbpQvzx0cegeju1MVsGrX5xXxAvs/HgeFs" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    
     <!-- Common JavaScript -->
     <script>
-        // Common JavaScript code here
-        $(document).ready(function() {
-            // Initialize tooltips
-            var tooltipTriggerList = [].slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'))
-            var tooltipList = tooltipTriggerList.map(function (tooltipTriggerEl) {
-                return new bootstrap.Tooltip(tooltipTriggerEl)
+        document.addEventListener('DOMContentLoaded', function() {
+            var tooltipTriggerList = Array.prototype.slice.call(document.querySelectorAll('[data-bs-toggle="tooltip"]'));
+            tooltipTriggerList.forEach(function (tooltipTriggerEl) {
+                new bootstrap.Tooltip(tooltipTriggerEl);
             });
         });
     </script>

@@ -6,7 +6,7 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <div>
         <h1 class="h3 mb-1"><i class="fas fa-columns me-2"></i>Side-by-Side Comparison</h1>
-        <p class="mb-0 small" style="opacity: 0.9;">Synchronize two analyzed videos and compare biomechanical deltas head-to-head</p>
+        <p class="mb-0 small" style="color: #FCFFEF;">Play two analyses side by side and inspect metric changes.</p>
     </div>
     <a href="{% url 'analyzer:progress_dashboard' %}" class="btn btn-sm btn-light"><i class="fas fa-chart-line me-1"></i>Progress Trends</a>
 </div>
@@ -47,8 +47,8 @@
     <div class="card-header py-2 d-flex flex-wrap justify-content-between align-items-center gap-2">
         <span class="small fw-bold"><i class="fas fa-sync-alt me-1"></i>Synchronized Playback Controls</span>
         <div class="d-flex flex-wrap gap-1 align-items-center">
-            <button type="button" id="syncPlayBtn" class="btn btn-sm btn-light"><i class="fas fa-play me-1"></i>Play / Pause Both</button>
-            <button type="button" id="syncHitBtn" class="btn btn-sm btn-warning"><i class="fas fa-crosshairs me-1"></i>Sync to Hit</button>
+            <button type="button" id="syncPlayBtn" class="btn btn-sm btn-light"><i class="fas fa-play me-1" aria-hidden="true"></i>Play both</button>
+            <button type="button" id="syncHitBtn" class="btn btn-sm btn-warning"><i class="fas fa-crosshairs me-1" aria-hidden="true"></i>Jump to hit</button>
             <button type="button" id="syncStepBack" class="btn btn-sm btn-outline-light">&lt; -1f</button>
             <button type="button" id="syncStepFwd" class="btn btn-sm btn-outline-light">+1f &gt;</button>
             <select id="syncSpeedSelect" class="form-select form-select-sm w-auto">
