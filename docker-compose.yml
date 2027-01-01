@@ -1,22 +1,53 @@
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-kineticpose}"
+      POSTGRES_USER: "${POSTGRES_USER:-kineticpose}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-kineticpose} -d ${POSTGRES_DB:-kineticpose}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
   web:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       DJANGO_DEBUG: "False"
-      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:-change-me-in-production}"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}"
       DJANGO_ALLOWED_HOSTS: "${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}"
-      DJANGO_CSRF_TRUSTED_ORIGINS: "${DJANGO_CSRF_TRUSTED_ORIGINS:-http://localhost:8000,http://127.0.0.1:8000}"
-      DJANGO_SQLITE_PATH: "/data/db.sqlite3"
-      DJANGO_BEHIND_PROXY: "${DJANGO_BEHIND_PROXY:-False}"
+      DJANGO_CSRF_TRUSTED_ORIGINS: "${DJANGO_CSRF_TRUSTED_ORIGINS:-https://localhost}"
+      DJANGO_BEHIND_PROXY: "${DJANGO_BEHIND_PROXY:-True}"
+      DJANGO_SERVE_MEDIA: "${DJANGO_SERVE_MEDIA:-True}"
+      DJANGO_REQUIRE_POSTGRES: "True"
+      MAX_UPLOADS_PER_HOUR: "${MAX_UPLOADS_PER_HOUR:-10}"
+      MAX_ANALYSES_PER_HOUR: "${MAX_ANALYSES_PER_HOUR:-15}"
+      POSTGRES_DB: "${POSTGRES_DB:-kineticpose}"
+      POSTGRES_USER: "${POSTGRES_USER:-kineticpose}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      POSTGRES_HOST: "db"
+      POSTGRES_PORT: "5432"
       ANALYSIS_WORKER_MODE: "external"
       LLAMA_SERVER_URL: "${LLAMA_SERVER_URL:-http://host.docker.internal:8080/v1/chat/completions}"
       LLAMA_API_KEY: "${LLAMA_API_KEY:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
-      - db_data:/data
       - ./badminton/media:/app/badminton/media
       - ./badminton/models:/app/badminton/models
+    networks:
+      - internal
+    depends_on:
+      db:
+        condition: service_healthy
     command: >
       sh -c "python badminton/manage.py migrate --noinput &&
              gunicorn badminton.wsgi:application --chdir badminton --bind 0.0.0.0:8000 --workers 2 --timeout 120"
@@ -26,19 +57,53 @@ services:
     build: .
     environment:
       DJANGO_DEBUG: "False"
-      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:-change-me-in-production}"
-      DJANGO_SQLITE_PATH: "/data/db.sqlite3"
+      DJANGO_SECRET_KEY: "${DJANGO_SECRET_KEY:?Set DJANGO_SECRET_KEY in .env}"
+      DJANGO_REQUIRE_POSTGRES: "True"
+      POSTGRES_DB: "${POSTGRES_DB:-kineticpose}"
+      POSTGRES_USER: "${POSTGRES_USER:-kineticpose}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      POSTGRES_HOST: "db"
+      POSTGRES_PORT: "5432"
       ANALYSIS_WORKER_MODE: "external"
       LLAMA_SERVER_URL: "${LLAMA_SERVER_URL:-http://host.docker.internal:8080/v1/chat/completions}"
       LLAMA_API_KEY: "${LLAMA_API_KEY:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
-      - db_data:/data
       - ./badminton/media:/app/badminton/media
       - ./badminton/models:/app/badminton/models
+    networks:
+      - internal
     command: python badminton/manage.py run_analysis_worker --poll-interval 1.0
     depends_on:
-      - web
+      db:
+        condition: service_healthy
+      web:
+        condition: service_started
+    # Uncomment for NVIDIA GPU passthrough (requires NVIDIA Container Toolkit):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    restart: unless-stopped
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    networks:
+      - internal
+    depends_on:
+      web:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:
-  db_data:
+  postgres_data:
+
+networks:
+  internal:
+    driver: bridge

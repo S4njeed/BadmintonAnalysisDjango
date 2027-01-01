@@ -130,25 +130,29 @@ $apiKey = ((Get-Content badminton\.env | Where-Object { $_ -like 'LLAMA_API_KEY=
 
 Optional `.env` overrides: `LLAMA_MODEL_ID` (`qwen3.5-4b`), `OLLAMA_CHAT_URL` (`http://localhost:11434/api/chat`), `OLLAMA_MODEL_ID` (`qwen3.5:4b`), `COACHING_LLM_TIMEOUT` (`45`).
 
-### Production Deployment (Docker Compose + External Worker)
+### Production Deployment (Docker Compose + PostgreSQL 16 + External Worker)
+
+1. Copy `.env.example` to `.env` and fill in strong random values for `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD`, and `LLAMA_API_KEY`.
+2. Start PostgreSQL 16, the loopback-bound web server (`127.0.0.1:8000`), and the background worker:
 
 ```bash
-export DJANGO_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+cp .env.example .env
 docker compose up --build -d
 ```
 
-For manual non-Docker deployments, set `ANALYSIS_WORKER_MODE=external` and run:
+For manual non-Docker deployments, set `DATABASE_URL` (or `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD`), set `ANALYSIS_WORKER_MODE=external`, and run:
 ```bash
 python badminton/manage.py run_analysis_worker --poll-interval 1.0
 ```
 
-### Optional Temporary Exposure with Ngrok
-Run `ngrok http 8000` and add the generated host to `badminton/.env` (never hardcode in `settings.py`), then restart Django:
+### Secure Remote Hosting (Cloudflare Tunnel — Zero Open Ports)
+Instead of exposing router ports or using ephemeral Ngrok URLs, create a **Cloudflare Tunnel** targeting `http://web:8000`, set `CLOUDFLARE_TUNNEL_TOKEN`, `DJANGO_ALLOWED_HOSTS`, and `DJANGO_CSRF_TRUSTED_ORIGINS` in `.env`, and run:
 
-```env
-DJANGO_ALLOWED_HOSTS=127.0.0.1,localhost,<random-string>.ngrok-free.app
-DJANGO_CSRF_TRUSTED_ORIGINS=https://<random-string>.ngrok-free.app
+```bash
+docker compose --profile tunnel up -d
 ```
+
+This keeps PostgreSQL internal-only and binds `web` to `127.0.0.1:8000`, hiding your home IP behind Cloudflare TLS, WAF, and optional Cloudflare Access login protection.
 
 ### Local Model Weights
 
@@ -229,8 +233,8 @@ Kalman · RANSAC`"]
     end
 
     subgraph Storage["Persistence & Async AI Coaching"]
-        DB[("`SQLite DB
-Analysis & Jobs`")]
+        DB[("`PostgreSQL 16 (Prod)
+SQLite (Dev) · Jobs`")]
         Media[("`Media Store
 SHA-256 · Keyframes`")]
         Coach(["`Local AI Coach

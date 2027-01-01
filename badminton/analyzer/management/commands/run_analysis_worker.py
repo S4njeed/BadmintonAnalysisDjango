@@ -12,6 +12,7 @@ import signal
 import time
 
 from django.core.management.base import BaseCommand
+from django.db import close_old_connections, connection, transaction
 from django.utils import timezone
 
 from analyzer.models import AnalysisJob
@@ -37,6 +38,24 @@ class Command(BaseCommand):
         )
 
     def _claim_next_job(self):
+        close_old_connections()
+        if connection.features.has_select_for_update_skip_locked:
+            with transaction.atomic():
+                candidate = (
+                    AnalysisJob.objects.select_for_update(skip_locked=True)
+                    .filter(status="queued")
+                    .select_related("analysis")
+                    .order_by("created_at", "id")
+                    .first()
+                )
+                if candidate is None:
+                    return None
+                candidate.status = "running"
+                candidate.message = "Worker picked up job..."
+                candidate.updated_at = timezone.now()
+                candidate.save(update_fields=["status", "message", "updated_at"])
+                return candidate
+
         candidate = (
             AnalysisJob.objects.filter(status="queued")
             .select_related("analysis")
@@ -122,7 +141,10 @@ class Command(BaseCommand):
         while not stop_flag["stop"]:
             job = self._claim_next_job()
             if job is not None:
-                self._process_job(job)
+                try:
+                    self._process_job(job)
+                finally:
+                    close_old_connections()
                 if once:
                     return
             elif once:

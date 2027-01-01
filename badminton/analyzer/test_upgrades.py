@@ -2056,3 +2056,97 @@ class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
         bot_y = 0.5 * (corners[2][1] + corners[3][1])
         self.assertLess(abs(top_y - 340.0), 12.0)
         self.assertLess(abs(bot_y - 660.0), 12.0)
+
+    def test_database_config_postgres_url_and_env_vars_and_sqlite_fallback(self):
+        from badminton.settings import _build_database_config
+
+        cfg_url = _build_database_config({
+            "DATABASE_URL": "postgresql://kp_user:s3cr3t%21@db.example.com:5433/kineticpose?sslmode=require",
+            "DJANGO_DB_CONN_MAX_AGE": "120",
+        })
+        self.assertEqual(cfg_url["ENGINE"], "django.db.backends.postgresql")
+        self.assertEqual(cfg_url["NAME"], "kineticpose")
+        self.assertEqual(cfg_url["USER"], "kp_user")
+        self.assertEqual(cfg_url["PASSWORD"], "s3cr3t!")
+        self.assertEqual(cfg_url["HOST"], "db.example.com")
+        self.assertEqual(cfg_url["PORT"], "5433")
+        self.assertEqual(cfg_url["CONN_MAX_AGE"], 120)
+        self.assertTrue(cfg_url["CONN_HEALTH_CHECKS"])
+        self.assertEqual(cfg_url["OPTIONS"]["sslmode"], "require")
+
+        cfg_env = _build_database_config({
+            "POSTGRES_DB": "prod_db",
+            "POSTGRES_USER": "prod_user",
+            "POSTGRES_PASSWORD": "pw",
+            "POSTGRES_HOST": "db",
+            "POSTGRES_PORT": "5432",
+        })
+        self.assertEqual(cfg_env["ENGINE"], "django.db.backends.postgresql")
+        self.assertEqual(cfg_env["NAME"], "prod_db")
+        self.assertEqual(cfg_env["USER"], "prod_user")
+        self.assertEqual(cfg_env["HOST"], "db")
+        self.assertEqual(cfg_env["PORT"], "5432")
+        self.assertTrue(cfg_env["CONN_HEALTH_CHECKS"])
+
+        with self.assertRaises(RuntimeError):
+            _build_database_config({"DJANGO_REQUIRE_POSTGRES": "True"})
+
+        cfg_sqlite = _build_database_config({"DJANGO_SQLITE_PATH": "/tmp/dev.sqlite3"})
+        self.assertEqual(cfg_sqlite["ENGINE"], "django.db.backends.sqlite3")
+        self.assertEqual(cfg_sqlite["NAME"], "/tmp/dev.sqlite3")
+
+    def test_healthz_endpoint_and_production_media_auth_gate(self):
+        from django.contrib.auth.models import User
+
+        hz = self.client.get("/healthz/")
+        self.assertEqual(hz.status_code, 200)
+        self.assertEqual(hz.json(), {"status": "ok"})
+        self.assertNotIn(b"sqlite", hz.content.lower())
+        self.assertNotIn(b"postgres", hz.content.lower())
+        self.assertNotIn(b"django", hz.content.lower())
+
+        valid_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 32
+        user = User.objects.create_user(username="media_user", password="StrongTestPassword!99")
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "clip.mp4"), "wb") as f:
+                f.write(valid_mp4)
+            with override_settings(
+                DEBUG=False,
+                SERVE_MEDIA=True,
+                SECURE_SSL_REDIRECT=False,
+                MEDIA_ROOT=tmp,
+                MEDIA_URL="/media/",
+            ):
+                anon_resp = self.client.get("/media/clip.mp4")
+                self.assertEqual(anon_resp.status_code, 404)
+
+                self.client.force_login(user)
+                auth_resp = self.client.get("/media/clip.mp4")
+                self.assertEqual(auth_resp.status_code, 200)
+                self.assertEqual(auth_resp["X-Content-Type-Options"], "nosniff")
+                self.assertIn("sandbox", auth_resp["Content-Security-Policy"])
+                auth_resp.close()
+
+    def test_proxy_client_ip_respects_behind_proxy_flag(self):
+        from django.test import RequestFactory
+        from badminton.urls import _client_ip
+
+        rf = RequestFactory()
+        req = rf.get(
+            "/accounts/login/",
+            REMOTE_ADDR="127.0.0.1",
+            HTTP_CF_CONNECTING_IP="203.0.113.42",
+            HTTP_X_FORWARDED_FOR="198.51.100.7, 10.0.0.1",
+        )
+        with override_settings(BEHIND_PROXY=False):
+            self.assertEqual(_client_ip(req), "127.0.0.1")
+        with override_settings(BEHIND_PROXY=True):
+            self.assertEqual(_client_ip(req), "203.0.113.42")
+
+        req_xff = rf.get(
+            "/accounts/login/",
+            REMOTE_ADDR="127.0.0.1",
+            HTTP_X_FORWARDED_FOR="198.51.100.7, 10.0.0.1",
+        )
+        with override_settings(BEHIND_PROXY=True):
+            self.assertEqual(_client_ip(req_xff), "198.51.100.7")

@@ -14,6 +14,7 @@ import importlib.util
 import os
 import secrets
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlparse
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -112,11 +113,66 @@ WSGI_APPLICATION = "badminton.wsgi.application"
 # Database
 # https://docs.djangoproject.com/en/5.1/ref/settings/#databases
 
-DATABASES = {
-    "default": {
+
+def _build_database_config(env=None) -> dict:
+    """
+    Build Django's default DATABASES entry.
+    Prefers DATABASE_URL or POSTGRES_DB (PostgreSQL 16+ in production),
+    and falls back to SQLite for local development / CI unless
+    DJANGO_REQUIRE_POSTGRES=True is set.
+    """
+    cfg = os.environ if env is None else env
+    db_url = (cfg.get("DATABASE_URL") or "").strip()
+    if db_url.startswith(("postgres://", "postgresql://")):
+        parsed = urlparse(db_url)
+        query = parse_qs(parsed.query)
+        options = {"connect_timeout": 10}
+        sslmode_vals = query.get("sslmode")
+        if sslmode_vals and sslmode_vals[0]:
+            options["sslmode"] = sslmode_vals[0]
+        return {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": unquote(parsed.path.lstrip("/")),
+            "USER": unquote(parsed.username or ""),
+            "PASSWORD": unquote(parsed.password or ""),
+            "HOST": parsed.hostname or "127.0.0.1",
+            "PORT": str(parsed.port or 5432),
+            "CONN_MAX_AGE": int(cfg.get("DJANGO_DB_CONN_MAX_AGE", "60")),
+            "CONN_HEALTH_CHECKS": True,
+            "OPTIONS": options,
+        }
+
+    pg_db = (cfg.get("POSTGRES_DB") or "").strip()
+    if pg_db:
+        options = {"connect_timeout": 10}
+        sslmode = (cfg.get("POSTGRES_SSLMODE") or "").strip()
+        if sslmode:
+            options["sslmode"] = sslmode
+        return {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": pg_db,
+            "USER": (cfg.get("POSTGRES_USER") or "").strip(),
+            "PASSWORD": cfg.get("POSTGRES_PASSWORD") or "",
+            "HOST": (cfg.get("POSTGRES_HOST") or "127.0.0.1").strip(),
+            "PORT": str(cfg.get("POSTGRES_PORT") or "5432").strip(),
+            "CONN_MAX_AGE": int(cfg.get("DJANGO_DB_CONN_MAX_AGE", "60")),
+            "CONN_HEALTH_CHECKS": True,
+            "OPTIONS": options,
+        }
+
+    if (cfg.get("DJANGO_REQUIRE_POSTGRES") or "False").strip().lower() in ("1", "true", "yes"):
+        raise RuntimeError(
+            "PostgreSQL is required in production (set DATABASE_URL or POSTGRES_DB)."
+        )
+
+    return {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.environ.get("DJANGO_SQLITE_PATH") or (BASE_DIR / "db.sqlite3"),
+        "NAME": cfg.get("DJANGO_SQLITE_PATH") or (BASE_DIR / "db.sqlite3"),
     }
+
+
+DATABASES = {
+    "default": _build_database_config(),
 }
 
 
@@ -172,6 +228,8 @@ YOLO_MODELS_DIR = MODELS_DIR  # Backwards-compatible alias
 MAX_UPLOAD_SIZE = 100 * 1024 * 1024  # 100MB max upload size
 DATA_UPLOAD_MAX_MEMORY_SIZE = MAX_UPLOAD_SIZE
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10MB in-memory threshold before temp file
+MAX_UPLOADS_PER_HOUR = max(0, int(os.environ.get("MAX_UPLOADS_PER_HOUR", "10")))
+MAX_ANALYSES_PER_HOUR = max(0, int(os.environ.get("MAX_ANALYSES_PER_HOUR", "15")))
 
 # Security headers & cookies
 SESSION_COOKIE_HTTPONLY = True
@@ -181,11 +239,15 @@ X_FRAME_OPTIONS = 'DENY'
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
 
-if os.environ.get("DJANGO_BEHIND_PROXY", "False").strip().lower() in ("1", "true", "yes"):
+BEHIND_PROXY = os.environ.get("DJANGO_BEHIND_PROXY", "False").strip().lower() in ("1", "true", "yes")
+SERVE_MEDIA = os.environ.get("DJANGO_SERVE_MEDIA", "False").strip().lower() in ("1", "true", "yes")
+
+if BEHIND_PROXY:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 if not DEBUG:
     SECURE_SSL_REDIRECT = True
+    SECURE_REDIRECT_EXEMPT = [r"^healthz/?$"]
     SECURE_HSTS_SECONDS = 31536000
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True

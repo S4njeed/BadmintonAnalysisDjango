@@ -11,7 +11,8 @@ from django.contrib import admin
 from django.contrib.auth.views import LoginView
 from django.core.cache import cache
 from django.core.exceptions import SuspiciousFileOperation
-from django.http import FileResponse, Http404, HttpResponse, StreamingHttpResponse
+from django.db import connection
+from django.http import FileResponse, Http404, HttpResponse, JsonResponse, StreamingHttpResponse
 from django.urls import include, path, re_path
 from django.utils._os import safe_join
 from analyzer import views as analyzer_views
@@ -21,11 +22,34 @@ _ALLOWED_MEDIA_EXTENSIONS = {'.mp4', '.mov', '.avi', '.mkv', '.webm', '.jpg', '.
 _MEDIA_SANDBOX_CSP = "default-src 'none'; media-src 'self'; img-src 'self'; sandbox"
 
 
+def _client_ip(request) -> str:
+    """Resolve visitor IP safely, honoring proxy headers only when BEHIND_PROXY is enabled."""
+    if getattr(settings, 'BEHIND_PROXY', False):
+        cf_ip = (request.META.get('HTTP_CF_CONNECTING_IP') or '').strip()
+        if cf_ip:
+            return cf_ip
+        xff = (request.META.get('HTTP_X_FORWARDED_FOR') or '').strip()
+        if xff:
+            first_ip = xff.split(',', 1)[0].strip()
+            if first_ip:
+                return first_ip
+    return (request.META.get('REMOTE_ADDR') or 'unknown').strip()
+
+
+def healthz(request):
+    """Lightweight DB connectivity probe without exposing backend stack details."""
+    try:
+        connection.ensure_connection()
+        return JsonResponse({'status': 'ok'}, status=200)
+    except Exception:
+        return JsonResponse({'status': 'error'}, status=503)
+
+
 class RateLimitedLoginView(LoginView):
     """LoginView with per-IP brute-force POST throttling (10 attempts per 5 minutes)."""
 
     def post(self, request, *args, **kwargs):
-        ip = request.META.get('REMOTE_ADDR', 'unknown')
+        ip = _client_ip(request)
         key = f'rl:login:{ip}'
         count = cache.get(key, 0)
         if count >= 10:
@@ -47,9 +71,14 @@ def _file_chunk_iterator(file_path: str, offset: int, length: int, chunk_size: i
 
 
 def serve_media_range(request, path):
-    """Serve media files in development with full HTTP Range (206) support for video scrubbing."""
+    """
+    Serve media files with full HTTP Range (206) support for video scrubbing.
+    In production (DEBUG=False), serving is disabled unless SERVE_MEDIA=True
+    and the caller is authenticated.
+    """
     if not settings.DEBUG:
-        raise Http404("Media serving is disabled when DEBUG is False.")
+        if not getattr(settings, 'SERVE_MEDIA', False) or not request.user.is_authenticated:
+            raise Http404("Media serving is disabled when DEBUG is False.")
 
     try:
         full_path = safe_join(settings.MEDIA_ROOT, path)
@@ -128,6 +157,7 @@ def serve_media_range(request, path):
 
 
 urlpatterns = [
+    path("healthz/", healthz, name="healthz"),
     path("admin/", admin.site.urls),
     path("accounts/login/", RateLimitedLoginView.as_view(), name="login"),
     path("accounts/signup/", analyzer_views.signup, name="signup"),
