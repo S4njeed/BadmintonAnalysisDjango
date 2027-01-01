@@ -1,6 +1,10 @@
 """Forms for the Analyzer app."""
 
+import json
 import os
+import shutil
+import subprocess
+import tempfile
 
 from django import forms
 from django.conf import settings
@@ -23,6 +27,77 @@ def _has_valid_video_magic(header: bytes, ext: str) -> bool:
     if ext in ('mkv', 'webm'):
         return header[:4] == b'\x1a\x45\xdf\xa3'
     return False
+
+
+def _probe_video_metadata(uploaded_file, ext: str):
+    """Inspect video duration and dimensions with ffprobe when available."""
+    if not shutil.which("ffprobe"):
+        return None
+
+    tmp_path = None
+    pos = None
+    try:
+        if hasattr(uploaded_file, "tell"):
+            pos = uploaded_file.tell()
+    except Exception:
+        pos = None
+
+    try:
+        if hasattr(uploaded_file, "temporary_file_path"):
+            probe_path = uploaded_file.temporary_file_path()
+        else:
+            if hasattr(uploaded_file, "seek"):
+                uploaded_file.seek(0)
+            with tempfile.NamedTemporaryFile(suffix=f".{ext}", delete=False) as tmp:
+                tmp_path = tmp.name
+                if hasattr(uploaded_file, "chunks"):
+                    for chunk in uploaded_file.chunks():
+                        tmp.write(chunk)
+                else:
+                    tmp.write(uploaded_file.read())
+            probe_path = tmp_path
+
+        res = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=width,height,duration:format=duration",
+                "-of", "json",
+                probe_path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return None
+
+        data = json.loads(res.stdout)
+        streams = data.get("streams") or []
+        stream0 = streams[0] if streams else {}
+        fmt = data.get("format") or {}
+
+        raw_dur = fmt.get("duration") if fmt.get("duration") is not None else stream0.get("duration")
+        duration = float(raw_dur) if raw_dur not in (None, "N/A", "") else None
+        width = int(stream0["width"]) if stream0.get("width") else None
+        height = int(stream0["height"]) if stream0.get("height") else None
+        if duration is None and width is None and height is None:
+            return None
+        return {"duration": duration, "width": width, "height": height}
+    except Exception:
+        return None
+    finally:
+        if pos is not None and hasattr(uploaded_file, "seek"):
+            try:
+                uploaded_file.seek(pos)
+            except Exception:
+                pass
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 class VideoUploadForm(forms.ModelForm):
@@ -121,6 +196,24 @@ class VideoUploadForm(forms.ModelForm):
 
         if not _has_valid_video_magic(header or b'', ext):
             raise ValidationError(_('Uploaded file does not appear to be a valid video file.'))
+
+        meta = _probe_video_metadata(uploaded, ext)
+        if isinstance(meta, dict):
+            max_dur = max(0, int(getattr(settings, 'MAX_VIDEO_DURATION_SECONDS', 180)))
+            dur = meta.get('duration')
+            if max_dur > 0 and isinstance(dur, (int, float)) and dur > max_dur:
+                raise ValidationError(
+                    _('Video is too long (%(dur)ds). Maximum allowed duration is %(max)ds.')
+                    % {'dur': int(round(dur)), 'max': max_dur}
+                )
+            max_dim = max(0, int(getattr(settings, 'MAX_VIDEO_MAX_DIMENSION', 3840)))
+            width = meta.get('width')
+            height = meta.get('height')
+            if max_dim > 0 and isinstance(width, int) and isinstance(height, int) and max(width, height) > max_dim:
+                raise ValidationError(
+                    _('Video resolution (%(w)dx%(h)d) exceeds the maximum allowed %(max)dpx.')
+                    % {'w': width, 'h': height, 'max': max_dim}
+                )
 
         return uploaded
 

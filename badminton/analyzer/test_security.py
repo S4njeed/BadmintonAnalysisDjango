@@ -409,3 +409,57 @@ class SecurityHardeningTests(TestCase):
         )
         self.assertEqual(ok_resp_2.status_code, 302)
         self.assertTrue(User.objects.filter(username="cap_user_2").exists())
+
+    def test_admin_login_is_rate_limited(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        for _ in range(10):
+            resp = self.client.post(
+                "/admin/login/",
+                {"username": "admin", "password": "wrong-password"},
+            )
+            self.assertNotEqual(resp.status_code, 429)
+        blocked = self.client.post(
+            "/admin/login/",
+            {"username": "admin", "password": "wrong-password"},
+        )
+        self.assertEqual(blocked.status_code, 429)
+
+    @mock.patch("analyzer.forms._probe_video_metadata")
+    def test_upload_rejects_excessive_duration_and_resolution(self, mock_probe):
+        # Too long (600s > 180s default)
+        mock_probe.return_value = {"duration": 600.0, "width": 1920, "height": 1080}
+        long_form = VideoUploadForm(
+            data={"shot_type": "smash", "process_interval": 2},
+            files={"input_video": SimpleUploadedFile("long.mp4", self.valid_mp4, content_type="video/mp4")},
+        )
+        self.assertFalse(long_form.is_valid())
+        self.assertIn("too long", str(long_form.errors["input_video"]).lower())
+
+        # Too high resolution (8K > 3840 default)
+        mock_probe.return_value = {"duration": 20.0, "width": 7680, "height": 4320}
+        huge_form = VideoUploadForm(
+            data={"shot_type": "smash", "process_interval": 2},
+            files={"input_video": SimpleUploadedFile("huge.mp4", self.valid_mp4, content_type="video/mp4")},
+        )
+        self.assertFalse(huge_form.is_valid())
+        self.assertIn("resolution", str(huge_form.errors["input_video"]).lower())
+
+        # Valid duration & resolution passes
+        mock_probe.return_value = {"duration": 30.0, "width": 1920, "height": 1080}
+        ok_form = VideoUploadForm(
+            data={"shot_type": "smash", "process_interval": 2},
+            files={"input_video": SimpleUploadedFile("ok.mp4", self.valid_mp4, content_type="video/mp4")},
+        )
+        self.assertTrue(ok_form.is_valid(), ok_form.errors)
+
+    def test_database_cache_config_enabled_via_env(self):
+        from badminton.settings import _build_cache_config
+
+        db_cache = _build_cache_config({"DJANGO_USE_DB_CACHE": "True"})
+        self.assertEqual(db_cache["default"]["BACKEND"], "django.core.cache.backends.db.DatabaseCache")
+        self.assertEqual(db_cache["default"]["LOCATION"], "django_rate_limit_cache")
+
+        mem_cache = _build_cache_config({})
+        self.assertEqual(mem_cache["default"]["BACKEND"], "django.core.cache.backends.locmem.LocMemCache")

@@ -2106,9 +2106,12 @@ class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
         self.assertNotIn(b"django", hz.content.lower())
 
         valid_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 32
-        user = User.objects.create_user(username="media_user", password="StrongTestPassword!99")
+        owner = User.objects.create_user(username="media_owner", password="StrongTestPassword!99")
+        other = User.objects.create_user(username="media_other", password="StrongTestPassword!99")
         with tempfile.TemporaryDirectory() as tmp:
-            with open(os.path.join(tmp, "clip.mp4"), "wb") as f:
+            os.makedirs(os.path.join(tmp, "videos"), exist_ok=True)
+            rel_path = "videos/clip.mp4"
+            with open(os.path.join(tmp, rel_path), "wb") as f:
                 f.write(valid_mp4)
             with override_settings(
                 DEBUG=False,
@@ -2117,11 +2120,22 @@ class RallyLensBroadcastDepthAndShotTypesTests(TestCase):
                 MEDIA_ROOT=tmp,
                 MEDIA_URL="/media/",
             ):
-                anon_resp = self.client.get("/media/clip.mp4")
+                VideoAnalysis.objects.create(
+                    user=owner,
+                    input_video=rel_path,
+                    shot_type="smash",
+                )
+                anon_resp = self.client.get(f"/media/{rel_path}")
                 self.assertEqual(anon_resp.status_code, 404)
 
-                self.client.force_login(user)
-                auth_resp = self.client.get("/media/clip.mp4")
+                # Different logged-in user is blocked (media ownership / IDOR)
+                self.client.force_login(other)
+                other_resp = self.client.get(f"/media/{rel_path}")
+                self.assertEqual(other_resp.status_code, 404)
+
+                # File owner is allowed with strict security headers
+                self.client.force_login(owner)
+                auth_resp = self.client.get(f"/media/{rel_path}")
                 self.assertEqual(auth_resp.status_code, 200)
                 self.assertEqual(auth_resp["X-Content-Type-Options"], "nosniff")
                 self.assertIn("sandbox", auth_resp["Content-Security-Policy"])

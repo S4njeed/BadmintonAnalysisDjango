@@ -58,6 +58,18 @@ class RateLimitedLoginView(LoginView):
         return super().post(request, *args, **kwargs)
 
 
+def rate_limited_admin_login(request, extra_context=None):
+    """Rate-limit Django admin login POST attempts (10 per 5 minutes per IP)."""
+    if request.method == 'POST':
+        ip = _client_ip(request)
+        key = f'rl:admin_login:{ip}'
+        count = cache.get(key, 0)
+        if count >= 10:
+            return HttpResponse('Too many login attempts. Please try again later.', status=429)
+        cache.set(key, count + 1, timeout=300)
+    return admin.site.login(request, extra_context=extra_context)
+
+
 def _file_chunk_iterator(file_path: str, offset: int, length: int, chunk_size: int = 65536):
     with open(file_path, 'rb') as f:
         f.seek(offset)
@@ -85,13 +97,24 @@ def serve_media_range(request, path):
     except (ValueError, SuspiciousFileOperation):
         raise Http404("Invalid media path.")
 
-    norm_rel = path.replace('\\', '/').lstrip('/').lower()
-    if norm_rel == 'models' or norm_rel.startswith('models/'):
+    norm_rel = path.replace('\\', '/').lstrip('/')
+    norm_rel_low = norm_rel.lower()
+    if norm_rel_low == 'models' or norm_rel_low.startswith('models/'):
         raise Http404("Media file not found.")
 
     ext = os.path.splitext(full_path)[1].lower()
     if ext not in _ALLOWED_MEDIA_EXTENSIONS:
         raise Http404("Media file not found.")
+
+    if not settings.DEBUG and not request.user.is_staff:
+        from django.db.models import Q
+        from analyzer.models import VIDEO_FILE_FIELDS, VideoAnalysis
+
+        owner_q = Q()
+        for field_name in VIDEO_FILE_FIELDS:
+            owner_q |= Q(**{field_name: norm_rel})
+        if not VideoAnalysis.objects.filter(user=request.user).filter(owner_q).exists():
+            raise Http404("Media file not found.")
 
     if not os.path.isfile(full_path):
         raise Http404("Media file not found.")
@@ -156,9 +179,12 @@ def serve_media_range(request, path):
     return resp
 
 
+_admin_prefix = getattr(settings, "ADMIN_URL", "admin/")
+
 urlpatterns = [
     path("healthz/", healthz, name="healthz"),
-    path("admin/", admin.site.urls),
+    path(f"{_admin_prefix}login/", rate_limited_admin_login, name="admin_login_rate_limited"),
+    path(_admin_prefix, admin.site.urls),
     path("accounts/login/", RateLimitedLoginView.as_view(), name="login"),
     path("accounts/signup/", analyzer_views.signup, name="signup"),
     path("accounts/", include("django.contrib.auth.urls")),

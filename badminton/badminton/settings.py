@@ -176,6 +176,29 @@ DATABASES = {
 }
 
 
+def _build_cache_config(env=None) -> dict:
+    """Use shared DatabaseCache across Gunicorn workers when DJANGO_USE_DB_CACHE=True."""
+    cfg = os.environ if env is None else env
+    if (cfg.get("DJANGO_USE_DB_CACHE") or "False").strip().lower() in ("1", "true", "yes"):
+        return {
+            "default": {
+                "BACKEND": "django.core.cache.backends.db.DatabaseCache",
+                "LOCATION": "django_rate_limit_cache",
+            }
+        }
+    return {
+        "default": {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        }
+    }
+
+
+CACHES = _build_cache_config()
+
+_raw_admin_url = (os.environ.get("DJANGO_ADMIN_URL") or "admin/").strip().lstrip("/")
+ADMIN_URL = _raw_admin_url if _raw_admin_url.endswith("/") else f"{_raw_admin_url}/"
+
+
 # Password validation
 # https://docs.djangoproject.com/en/5.1/ref/settings/#auth-password-validators
 
@@ -230,6 +253,8 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = MAX_UPLOAD_SIZE
 FILE_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024  # 10MB in-memory threshold before temp file
 MAX_UPLOADS_PER_HOUR = max(0, int(os.environ.get("MAX_UPLOADS_PER_HOUR", "10")))
 MAX_ANALYSES_PER_HOUR = max(0, int(os.environ.get("MAX_ANALYSES_PER_HOUR", "15")))
+MAX_VIDEO_DURATION_SECONDS = max(0, int(os.environ.get("MAX_VIDEO_DURATION_SECONDS", "180")))
+MAX_VIDEO_MAX_DIMENSION = max(0, int(os.environ.get("MAX_VIDEO_MAX_DIMENSION", "3840")))
 
 # Security headers & cookies
 SESSION_COOKIE_HTTPONLY = True

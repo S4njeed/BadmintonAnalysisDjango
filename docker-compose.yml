@@ -28,8 +28,12 @@ services:
       DJANGO_BEHIND_PROXY: "${DJANGO_BEHIND_PROXY:-True}"
       DJANGO_SERVE_MEDIA: "${DJANGO_SERVE_MEDIA:-True}"
       DJANGO_REQUIRE_POSTGRES: "True"
+      DJANGO_USE_DB_CACHE: "True"
+      DJANGO_ADMIN_URL: "${DJANGO_ADMIN_URL:-admin/}"
       MAX_UPLOADS_PER_HOUR: "${MAX_UPLOADS_PER_HOUR:-10}"
       MAX_ANALYSES_PER_HOUR: "${MAX_ANALYSES_PER_HOUR:-15}"
+      MAX_VIDEO_DURATION_SECONDS: "${MAX_VIDEO_DURATION_SECONDS:-180}"
+      MAX_VIDEO_MAX_DIMENSION: "${MAX_VIDEO_MAX_DIMENSION:-3840}"
       POSTGRES_DB: "${POSTGRES_DB:-kineticpose}"
       POSTGRES_USER: "${POSTGRES_USER:-kineticpose}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
@@ -50,6 +54,7 @@ services:
         condition: service_healthy
     command: >
       sh -c "python badminton/manage.py migrate --noinput &&
+             python badminton/manage.py createcachetable &&
              gunicorn badminton.wsgi:application --chdir badminton --bind 0.0.0.0:8000 --workers 2 --timeout 120"
     restart: unless-stopped
 
