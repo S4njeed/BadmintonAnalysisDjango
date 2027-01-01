@@ -11,6 +11,11 @@
                 <h1 class="h4 mb-0">Sign Up</h1>
             </div>
             <div class="card-body">
+                {% if signup_limit_error %}
+                    <div class="alert alert-warning" role="alert">{{ signup_limit_error }}</div>
+                {% elif signup_limited %}
+                    <div class="alert alert-warning" role="alert">Sign-up limit reached for this hour. Please try again later.</div>
+                {% endif %}
                 <form method="post">
                     {% csrf_token %}
                     <input type="hidden" name="next" value="{{ next }}">
@@ -28,7 +33,7 @@
                             {% endfor %}
                         </div>
                     {% endfor %}
-                    <button type="submit" class="btn btn-primary w-100">Sign Up</button>
+                    <button type="submit" class="btn btn-primary w-100"{% if signup_limited %} disabled{% endif %}>Sign Up</button>
                 </form>
                 <hr>
                 <p class="text-center mb-0">Already have an account? <a href="{% url 'login' %}{% if next %}?next={{ next|urlencode }}{% endif %}" class="fw-semibold" style="color: #44655F;">Log In</a></p>

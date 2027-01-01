@@ -10,6 +10,15 @@
                 <h2 class="h4 mb-0">Upload video</h2>
             </div>
             <div class="card-body">
+                {% if upload_limit_error %}
+                <div class="alert alert-warning" role="alert">
+                    {{ upload_limit_error }}
+                </div>
+                {% elif upload_quota.limit and upload_quota.remaining == 0 %}
+                <div class="alert alert-warning" role="alert">
+                    Upload limit reached ({{ upload_quota.limit }} videos per hour). Please wait for a slot to free up before uploading again.
+                </div>
+                {% endif %}
                 <form method="post" enctype="multipart/form-data">
                     {% csrf_token %}
                     
@@ -24,7 +33,7 @@
                             <div class="text-danger small">{{ form.input_video.errors }}</div>
                         {% endif %}
                         <div class="form-text text-muted">
-                            MP4, MOV, AVI, MKV, or WEBM &middot; up to 100 MB
+                            MP4, MOV, AVI, MKV, or WEBM &middot; up to 100 MB{% if upload_quota.limit %} &middot; {{ upload_quota.remaining }} of {{ upload_quota.limit }} hourly uploads remaining{% endif %}
                         </div>
                     </div>
                     
@@ -172,7 +181,7 @@
                     </div>
                     
                     <div class="text-center mt-4">
-                        <button type="submit" class="btn btn-primary btn-lg">
+                        <button type="submit" class="btn btn-primary btn-lg"{% if upload_quota.limit and upload_quota.remaining == 0 %} disabled{% endif %}>
                             <i class="fas fa-upload me-2" aria-hidden="true"></i>Upload and continue
                         </button>
                     </div>

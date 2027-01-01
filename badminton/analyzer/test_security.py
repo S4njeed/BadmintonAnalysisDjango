@@ -270,3 +270,142 @@ class SecurityHardeningTests(TestCase):
             },
         )
         self.assertRedirects(unsafe_resp, reverse("analyzer:home"), fetch_redirect_response=False)
+
+    def test_hourly_upload_limit_enforced_per_user_and_returns_429(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        self.client.force_login(self.alice)
+        with override_settings(MAX_UPLOADS_PER_HOUR=2):
+            # setUp already created 1 VideoAnalysis for alice within the last hour
+            up_ok = self.client.post(
+                reverse("analyzer:upload_video"),
+                {
+                    "shot_type": "smash",
+                    "dominant_hand": "right",
+                    "process_interval": 2,
+                    "input_video": SimpleUploadedFile("ok2.mp4", self.valid_mp4, content_type="video/mp4"),
+                },
+            )
+            self.assertEqual(up_ok.status_code, 302)
+            self.assertEqual(VideoAnalysis.objects.filter(user=self.alice).count(), 2)
+
+            # 3rd upload within the hour is rejected with HTTP 429 and Retry-After
+            up_blocked = self.client.post(
+                reverse("analyzer:upload_video"),
+                {
+                    "shot_type": "smash",
+                    "dominant_hand": "right",
+                    "process_interval": 2,
+                    "input_video": SimpleUploadedFile("blocked3.mp4", self.valid_mp4, content_type="video/mp4"),
+                },
+            )
+            self.assertEqual(up_blocked.status_code, 429)
+            self.assertIn("Retry-After", up_blocked)
+            self.assertContains(up_blocked, "Upload limit reached", status_code=429)
+            self.assertEqual(VideoAnalysis.objects.filter(user=self.alice).count(), 2)
+
+            # Another user (bob) has an independent hourly upload quota
+            self.client.force_login(self.bob)
+            bob_ok = self.client.post(
+                reverse("analyzer:upload_video"),
+                {
+                    "shot_type": "clear",
+                    "dominant_hand": "right",
+                    "process_interval": 2,
+                    "input_video": SimpleUploadedFile("bob1.mp4", self.valid_mp4, content_type="video/mp4"),
+                },
+            )
+            self.assertEqual(bob_ok.status_code, 302)
+            self.assertEqual(VideoAnalysis.objects.filter(user=self.bob).count(), 1)
+
+    def test_hourly_analysis_run_limit_enforced_and_returns_429(self):
+        from django.core.cache import cache
+        from analyzer.models import AnalysisJob
+
+        cache.clear()
+        self.client.force_login(self.alice)
+        AnalysisJob.objects.create(analysis=self.analysis, status="completed", progress=100)
+        AnalysisJob.objects.create(analysis=self.analysis, status="completed", progress=100)
+
+        with override_settings(MAX_ANALYSES_PER_HOUR=2):
+            resp = self.client.post(
+                reverse("analyzer:start_analysis", args=[self.analysis.id]),
+                data=json.dumps({}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 429)
+            self.assertIn("Retry-After", resp)
+            self.assertIn("Hourly analysis limit reached", resp.json()["message"])
+
+    def test_hourly_signup_limit_enforced_and_admin_configurable_up_to_100(self):
+        from django.contrib import admin
+        from django.core.cache import cache
+        from django.core.exceptions import ValidationError
+        from analyzer.models import SiteSecuritySettings
+
+        cache.clear()
+        self.assertIn(SiteSecuritySettings, admin.site._registry)
+
+        cfg = SiteSecuritySettings.get_solo()
+        self.assertEqual(cfg.max_signups_per_hour, 10)
+
+        # Validation rejects values outside 1..100
+        cfg.max_signups_per_hour = 0
+        with self.assertRaises(ValidationError):
+            cfg.full_clean()
+        cfg.max_signups_per_hour = 101
+        with self.assertRaises(ValidationError):
+            cfg.full_clean()
+
+        # Direct save hard-clamps values above 100 down to 100
+        cfg.max_signups_per_hour = 150
+        cfg.save()
+        cfg.refresh_from_db()
+        self.assertEqual(cfg.max_signups_per_hour, 100)
+
+        # Enforce hourly cap (alice + bob from setUp already count as 2 non-staff users)
+        cfg.max_signups_per_hour = 3
+        cfg.save()
+
+        ok_resp = self.client.post(
+            reverse("signup"),
+            {
+                "username": "cap_user_1",
+                "email": "cap1@example.com",
+                "password1": "StrongTestPassword!99",
+                "password2": "StrongTestPassword!99",
+            },
+        )
+        self.assertEqual(ok_resp.status_code, 302)
+        self.assertTrue(User.objects.filter(username="cap_user_1").exists())
+
+        self.client.logout()
+        blocked_resp = self.client.post(
+            reverse("signup"),
+            {
+                "username": "cap_user_2",
+                "email": "cap2@example.com",
+                "password1": "StrongTestPassword!99",
+                "password2": "StrongTestPassword!99",
+            },
+        )
+        self.assertEqual(blocked_resp.status_code, 429)
+        self.assertIn("Retry-After", blocked_resp)
+        self.assertContains(blocked_resp, "Sign-up limit reached", status_code=429)
+        self.assertFalse(User.objects.filter(username="cap_user_2").exists())
+
+        # Admin raises limit from 3 -> 4; next signup succeeds
+        cfg.max_signups_per_hour = 4
+        cfg.save()
+        ok_resp_2 = self.client.post(
+            reverse("signup"),
+            {
+                "username": "cap_user_2",
+                "email": "cap2@example.com",
+                "password1": "StrongTestPassword!99",
+                "password2": "StrongTestPassword!99",
+            },
+        )
+        self.assertEqual(ok_resp_2.status_code, 302)
+        self.assertTrue(User.objects.filter(username="cap_user_2").exists())

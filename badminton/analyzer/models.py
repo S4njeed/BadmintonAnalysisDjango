@@ -8,6 +8,7 @@ from django.db.models import Q
 from django.db.models.signals import post_delete
 from django.dispatch import receiver
 from django.contrib.auth.models import User  # Import the User model
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.utils.translation import gettext_lazy as _
 
 from .services.shot_catalog import SHOT_GROUPS as CATALOG_SHOT_GROUPS, SHOT_TYPES as CATALOG_SHOT_TYPES
@@ -280,3 +281,43 @@ class AnalysisJob(models.Model):
 
     def __str__(self):
         return f"Job #{self.id} (Analysis #{self.analysis_id}) - {self.status}"
+
+
+class SiteSecuritySettings(models.Model):
+    """Singleton admin-managed security limits (hard-capped at 100 sign-ups/hour)."""
+
+    DEFAULT_MAX_SIGNUPS_PER_HOUR = 10
+    MIN_SIGNUPS_PER_HOUR = 1
+    MAX_SIGNUPS_PER_HOUR_CEILING = 100
+
+    max_signups_per_hour = models.PositiveSmallIntegerField(
+        default=DEFAULT_MAX_SIGNUPS_PER_HOUR,
+        validators=[
+            MinValueValidator(MIN_SIGNUPS_PER_HOUR),
+            MaxValueValidator(MAX_SIGNUPS_PER_HOUR_CEILING),
+        ],
+        verbose_name=_('Max Sign-Ups Per Hour'),
+        help_text=_('Maximum new user registrations allowed per hour across the site (1–100).'),
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = _('Site Security Settings')
+        verbose_name_plural = _('Site Security Settings')
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        val = int(self.max_signups_per_hour)
+        self.max_signups_per_hour = max(
+            self.MIN_SIGNUPS_PER_HOUR,
+            min(self.MAX_SIGNUPS_PER_HOUR_CEILING, val),
+        )
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def get_solo(cls) -> "SiteSecuritySettings":
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def __str__(self):
+        return f"Site Security Settings (max {self.max_signups_per_hour} sign-ups/hr)"

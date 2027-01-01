@@ -8,11 +8,13 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login  # Import login function
 from django.contrib.auth.decorators import login_required  # Import login_required
+from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
@@ -23,7 +25,7 @@ from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 
 from .forms import VideoUploadForm, SignUpForm  # Import SignUpForm
-from .models import AnalysisJob, VideoAnalysis, compute_file_sha256, safe_delete_unreferenced_file
+from .models import AnalysisJob, SiteSecuritySettings, VideoAnalysis, compute_file_sha256, safe_delete_unreferenced_file
 from .services.ollama_feedback_service import (
     build_rally_tactical_summary,
     generate_feedback,
@@ -151,10 +153,70 @@ def home(request):
     }
     return render(request, 'analyzer/index.html', context)
 
+def _get_hourly_upload_quota(user) -> dict:
+    """Return DB-backed hourly video upload quota stats for `user`."""
+    limit = max(0, int(getattr(settings, 'MAX_UPLOADS_PER_HOUR', 10)))
+    if limit <= 0:
+        return {'limit': 0, 'used': 0, 'remaining': None, 'retry_after_sec': 0}
+
+    now = timezone.now()
+    cutoff = now - timedelta(hours=1)
+    recent_qs = VideoAnalysis.objects.filter(user=user, created_at__gte=cutoff).order_by('created_at')
+    used = recent_qs.count()
+    remaining = max(0, limit - used)
+    retry_after_sec = 0
+    if used >= limit:
+        oldest = recent_qs.values_list('created_at', flat=True).first()
+        if oldest is not None:
+            retry_after_sec = max(60, int((oldest + timedelta(hours=1) - now).total_seconds()))
+        else:
+            retry_after_sec = 3600
+    return {
+        'limit': limit,
+        'used': used,
+        'remaining': remaining,
+        'retry_after_sec': retry_after_sec,
+    }
+
+
 @login_required # Require login for upload
 def upload_video(request):
-    """Handle video upload and initial analysis configuration with SHA-256 deduplication."""
+    """Handle video upload and initial analysis configuration with SHA-256 deduplication and hourly limits."""
+    quota = _get_hourly_upload_quota(request.user)
+    upload_limit_error = None
     if request.method == 'POST':
+        if quota['limit'] > 0 and quota['used'] >= quota['limit']:
+            wait_min = max(1, math.ceil(quota['retry_after_sec'] / 60))
+            upload_limit_error = (
+                f"Upload limit reached ({quota['limit']} videos per hour). "
+                f"Try again in about {wait_min} minute{'s' if wait_min != 1 else ''}."
+            )
+            form = VideoUploadForm()
+            resp = render(
+                request,
+                'analyzer/upload.html',
+                {'form': form, 'upload_quota': quota, 'upload_limit_error': upload_limit_error},
+                status=429,
+            )
+            resp['Retry-After'] = str(quota['retry_after_sec'])
+            return resp
+
+        if quota['limit'] > 0:
+            ip = _get_client_ip(request)
+            if _is_rate_limited(f'rl:upload_ip:{ip}', limit=quota['limit'] * 2, window_sec=3600):
+                upload_limit_error = (
+                    "Too many video uploads from this network this hour. Please try again later."
+                )
+                form = VideoUploadForm()
+                resp = render(
+                    request,
+                    'analyzer/upload.html',
+                    {'form': form, 'upload_quota': quota, 'upload_limit_error': upload_limit_error},
+                    status=429,
+                )
+                resp['Retry-After'] = '3600'
+                return resp
+
         form = VideoUploadForm(request.POST, request.FILES)
         if form.is_valid():
             uploaded_file = request.FILES['input_video']
@@ -187,7 +249,11 @@ def upload_video(request):
             initial['shot_type'] = preset_shot
         form = VideoUploadForm(initial=initial)
     
-    return render(request, 'analyzer/upload.html', {'form': form})
+    return render(
+        request,
+        'analyzer/upload.html',
+        {'form': form, 'upload_quota': quota, 'upload_limit_error': upload_limit_error},
+    )
 
 
 @login_required
@@ -319,6 +385,29 @@ def start_analysis(request, analysis_id):
 
     if _is_rate_limited(f'rl:start:{request.user.id}', limit=10, window_sec=60):
         return JsonResponse({'status': 'error', 'message': 'Too many requests. Please wait a minute.'}, status=429)
+
+    max_runs_hr = max(0, int(getattr(settings, 'MAX_ANALYSES_PER_HOUR', 15)))
+    if max_runs_hr > 0:
+        now = timezone.now()
+        cutoff = now - timedelta(hours=1)
+        recent_jobs = AnalysisJob.objects.filter(
+            analysis__user=request.user,
+            created_at__gte=cutoff,
+        ).order_by('created_at')
+        if recent_jobs.count() >= max_runs_hr:
+            oldest_ts = recent_jobs.values_list('created_at', flat=True).first()
+            retry_sec = (
+                max(60, int(((oldest_ts + timedelta(hours=1)) - now).total_seconds()))
+                if oldest_ts is not None
+                else 3600
+            )
+            wait_min = max(1, math.ceil(retry_sec / 60))
+            resp = JsonResponse(
+                {'status': 'error', 'message': f'Hourly analysis limit reached ({max_runs_hr}/hour). Try again in ~{wait_min} min.'},
+                status=429,
+            )
+            resp['Retry-After'] = str(retry_sec)
+            return resp
 
     analysis = _get_owned_analysis(request, analysis_id)
     _prune_running_analyses()
@@ -804,13 +893,78 @@ def delete_analysis(request, analysis_id):
 
     return redirect('analyzer:analysis_history')
 
+def _get_client_ip(request) -> str:
+    if getattr(settings, 'BEHIND_PROXY', False):
+        cf_ip = (request.META.get('HTTP_CF_CONNECTING_IP') or '').strip()
+        if cf_ip:
+            return cf_ip
+        xff = (request.META.get('HTTP_X_FORWARDED_FOR') or '').strip()
+        if xff:
+            first_ip = xff.split(',', 1)[0].strip()
+            if first_ip:
+                return first_ip
+    return (request.META.get('REMOTE_ADDR') or 'unknown').strip()
+
+
+def _get_hourly_signup_status() -> dict:
+    """Return site-wide rolling 1-hour sign-up quota status from SiteSecuritySettings."""
+    cfg = SiteSecuritySettings.get_solo()
+    limit = max(
+        SiteSecuritySettings.MIN_SIGNUPS_PER_HOUR,
+        min(SiteSecuritySettings.MAX_SIGNUPS_PER_HOUR_CEILING, int(cfg.max_signups_per_hour)),
+    )
+    now = timezone.now()
+    cutoff = now - timedelta(hours=1)
+    recent_qs = User.objects.filter(
+        date_joined__gte=cutoff,
+        is_staff=False,
+        is_superuser=False,
+    ).order_by('date_joined')
+    used = recent_qs.count()
+    limited = used >= limit
+    retry_after_sec = 0
+    if limited:
+        oldest = recent_qs.values_list('date_joined', flat=True).first()
+        if oldest is not None:
+            retry_after_sec = max(60, int((oldest + timedelta(hours=1) - now).total_seconds()))
+        else:
+            retry_after_sec = 3600
+    return {
+        'limit': limit,
+        'used': used,
+        'limited': limited,
+        'retry_after_sec': retry_after_sec,
+    }
+
+
 def signup(request):
-    """Handle user registration with per-IP POST throttling."""
+    """Handle user registration with per-IP burst throttling and admin-configurable hourly cap (max 100)."""
     next_url = (request.POST.get('next') or request.GET.get('next') or '').strip()
+    signup_status = _get_hourly_signup_status()
+    signup_limit_error = None
     if request.method == 'POST':
-        ip = request.META.get('REMOTE_ADDR', 'unknown')
+        ip = _get_client_ip(request)
         if _is_rate_limited(f'rl:signup:{ip}', limit=10, window_sec=300):
             return HttpResponse('Too many signup attempts. Please try again later.', status=429)
+        if signup_status['limited']:
+            wait_min = max(1, math.ceil(signup_status['retry_after_sec'] / 60))
+            signup_limit_error = (
+                f"Sign-up limit reached for this hour. "
+                f"Please try again in about {wait_min} minute{'s' if wait_min != 1 else ''}."
+            )
+            resp = render(
+                request,
+                'registration/signup.html',
+                {
+                    'form': SignUpForm(),
+                    'next': next_url,
+                    'signup_limited': True,
+                    'signup_limit_error': signup_limit_error,
+                },
+                status=429,
+            )
+            resp['Retry-After'] = str(signup_status['retry_after_sec'])
+            return resp
         form = SignUpForm(request.POST)
         if form.is_valid():
             user = form.save()
@@ -827,7 +981,16 @@ def signup(request):
             messages.error(request, "Please correct the errors below.")
     else:
         form = SignUpForm()
-    return render(request, 'registration/signup.html', {'form': form, 'next': next_url})
+    return render(
+        request,
+        'registration/signup.html',
+        {
+            'form': form,
+            'next': next_url,
+            'signup_limited': signup_status['limited'],
+            'signup_limit_error': signup_limit_error,
+        },
+    )
 
 
 @login_required
